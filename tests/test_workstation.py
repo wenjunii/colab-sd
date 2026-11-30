@@ -63,9 +63,11 @@ class WorkstationChecks(unittest.TestCase):
     def test_setup_installs_cuda_into_its_own_environment_and_marks_success(self):
         with tempfile.TemporaryDirectory() as name, patch('workstation.check_platform'), \
                 patch('workstation.shutil.which', return_value='git'), patch('workstation.venv.EnvBuilder'), \
+                patch('workstation.checkout_streamdiffusion') as checkout, \
                 patch('workstation.subprocess.run'), patch('workstation.gpu_check'), \
                 patch('workstation.run_pip') as pip, patch('builtins.print'):
             workstation.setup(name)
+            checkout.assert_called_once_with(Path(name).resolve() / 'StreamDiffusion')
             for call in pip.call_args_list:
                 self.assertEqual(call.args[0], workstation.runtime_python(name))
             self.assertTrue(any('torch==2.13.0+cu130' in call.args for call in pip.call_args_list))

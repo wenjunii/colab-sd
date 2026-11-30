@@ -15,7 +15,7 @@ import urllib.request
 import venv
 
 from colab_launcher import BridgeSession, TUNNEL_PROTOCOLS
-from colab_setup import CORE_DEPENDENCIES, UPSTREAM_REVISION
+from colab_setup import CORE_DEPENDENCIES, UPSTREAM_REVISION, checkout_streamdiffusion
 from bridge_protocol import OUTPUT_RESOLUTIONS, LTX_OUTPUT_RESOLUTIONS, LTX_FRAME_COUNTS
 from waypoint_setup import PROMPT_SEED_MODELS
 
@@ -98,10 +98,7 @@ def setup(runtime, cuda='cu130', torch_version=TORCH_VERSION, model_cache=None):
     if not python.exists():
         venv.EnvBuilder(with_pip=True).create(runtime / 'venv')
     upstream = runtime / 'StreamDiffusion'
-    if not upstream.exists():
-        subprocess.run(['git', 'clone', 'https://github.com/cumulo-autumn/StreamDiffusion.git', str(upstream)], check=True)
-    subprocess.run(['git', '-C', str(upstream), 'fetch', '--depth', '1', 'origin', UPSTREAM_REVISION], check=True)
-    subprocess.run(['git', '-C', str(upstream), 'checkout', '--detach', UPSTREAM_REVISION], check=True)
+    checkout_streamdiffusion(upstream)
     run_pip(python, 'install', '--upgrade', 'pip', 'setuptools>=84.1.0')
     run_pip(python, 'install', f'torch=={torch_version}+{cuda}', 'torchvision',
             '--index-url', f'https://download.pytorch.org/whl/{cuda}')

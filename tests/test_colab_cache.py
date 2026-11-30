@@ -146,6 +146,7 @@ class ModelCacheChecks(unittest.TestCase):
         try:
             with patch.object(colab_setup.platform, 'system', return_value='Linux'), \
                     patch.object(colab_setup, 'configure_model_cache'), \
+                    patch.object(colab_setup, 'checkout_streamdiffusion'), \
                     patch.object(colab_setup.subprocess, 'run') as run, \
                     patch.object(colab_setup, 'core_packages_ready', return_value=True) as ready:
                 colab_setup.setup_environment(runtime)
@@ -159,6 +160,38 @@ class ModelCacheChecks(unittest.TestCase):
                 self.assertEqual(sum('pip' in call.args[0] for call in run.call_args_list), 2)
         finally:
             os.chdir(previous)
+
+    def test_streamdiffusion_fetches_missing_pin_and_reuses_it_when_origin_is_unavailable(self):
+        origin = self.root / 'upstream'
+        runtime = self.root / 'runtime'
+        origin.mkdir()
+        runtime.mkdir()
+
+        def git(folder, *args):
+            result = subprocess.run(
+                ['git', '-c', 'user.name=Bridge Test', '-c', 'user.email=bridge@example.invalid', *args],
+                cwd=folder, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
+                                     'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_COUNT': '0'}):
+            git(origin, 'init', '--template=')
+            git(origin, 'commit', '--allow-empty', '-m', 'Pinned StreamDiffusion')
+            revision = git(origin, 'rev-parse', 'HEAD')
+            git(runtime, 'init', '--template=')
+            git(runtime, 'remote', 'add', 'origin', origin.as_uri())
+            with patch.object(colab_setup, 'UPSTREAM_REVISION', revision):
+                colab_setup.checkout_streamdiffusion(runtime)
+                self.assertEqual(git(runtime, 'rev-parse', 'HEAD'), revision)
+                git(runtime, 'remote', 'set-url', 'origin', (self.root / 'offline').as_uri())
+                colab_setup.checkout_streamdiffusion(runtime)
+                self.assertEqual(git(runtime, 'rev-parse', 'HEAD'), revision)
+                nested = runtime / 'not-a-checkout'
+                nested.mkdir()
+                with self.assertRaisesRegex(RuntimeError, 'must be its own Git checkout'):
+                    colab_setup.checkout_streamdiffusion(nested)
 
     def test_real_pip_reuses_cached_wheel_in_a_fresh_process_with_server_offline(self):
         self.drive_cache()

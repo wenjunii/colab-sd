@@ -30,6 +30,10 @@ notebook, or replace **both setup and launch/helper cells** before rerunning the
 Keep existing Drive folders; no cache deletion or runtime reset is required.
 
 ## Video transport and quality
+The launcher prints the TouchDesigner WebSocket address after the Cloudflare URL
+passes a health check against this server. If the check times out, see
+`bridge_logs/tunnel.log` in the runtime folder.
+
 Use the updated TouchDesigner component with this notebook. On **Streaming**, choose
 **WebRTC (automatic fallback)** for a reachable direct/TURN media path, or
 **WebSocket images (JPEG / WebP)** for image delivery through the normal socket.
@@ -93,7 +97,8 @@ TensorRT uses matching Torch-TensorRT wheels on Python 3.11+ / PyTorch 2.11+.
 Both modes compile and validate their UNets; TinyVAE stays in PyTorch. Requested
 acceleration never silently falls back to a successful native startup.
 
-Setup pins the StreamDiffusion source revision and core compatibility dependencies.
+Setup pins the StreamDiffusion source and core compatibility dependencies. Rerunning
+setup reuses the pinned source when it is already on the VM.
 Re-run the launch cell to replace its own previous server and tunnel. Interrupt it to stop both.
 Server and tunnel logs are saved in `bridge_logs/` inside the Colab runtime.
 [Project source](https://github.com/wenjunii/colab-sd)
