@@ -58,6 +58,8 @@ Compact is lossy and can soften fine texture. Its byte target is best effort: hi
 
 All four Colab notebooks and Windows/Linux workstation backends share the same optional WebRTC output. Use the rebuilt `.toe` or `.tox`, then open its **Streaming** page and select **Video Transport → WebRTC (automatic fallback)**. Keep using the normal **Server WebSocket URL** and, for a workstation, its **Workstation Access Token**. **Active Video Transport** reports negotiation, receiving, or the fallback reason. Select **WebSocket images (JPEG / WebP)** to use image delivery explicitly. Switching video transport does not reload the diffusion model.
 
+For a Cloudflare launch, copy the `wss://…/ws/stream` address from the bridge's ready message. The launcher checks the server locally, then waits for the public URL to return the same server session from `/health`. A tunnel timeout reports the last check result, such as HTTP 502, and points to `bridge_logs/tunnel.log`.
+
 The authenticated WebSocket carries controls, telemetry and WebRTC signaling. It also continues carrying input images/world seeds; WebRTC currently replaces **server-to-TouchDesigner video output**. After WebRTC connects, the server passes full-resolution BGR frames directly to a VP8 encoder, bypassing per-frame JPEG/WebP compression. One pending video frame is retained; newer frames replace stale pending frames instead of accumulating a delivery queue. TouchDesigner receives through its native **WebRTC DAT / Video Stream In TOP**. **AI Output Only** uses the decoded TOP directly; comparison views use the existing display compositor. A failed or timed-out connection returns to bounded WebSocket image delivery. The last image is held while a model prepares the next frame/chunk.
 
 **Cloudflare Tunnel carries signaling and JPEG/WebP image fallback, not WebRTC media.** WebRTC uses direct UDP where possible, or a separately configured TURN relay. STUN alone is the default and may fail through Colab/cloud NAT or restrictive home networks. No TURN account is included or created. No Hugging Face token is forwarded to a third-party TURN credential service.
@@ -301,7 +303,7 @@ flowchart LR
    ```
 6. Re-running the launch cell stops its own earlier server and tunnel. Interrupting the cell stops both. Startup and tunnel discovery have timeouts; logs remain in `bridge_logs/server.log` and `bridge_logs/tunnel.log`. TensorRT installation logs are in `bridge_logs/tensorrt-setup.log`. An unrelated process on port 8000 is reported rather than killed. If requested TensorRT setup or compilation fails, startup stops rather than announcing a PyTorch fallback as ready. Uncheck TensorRT to explicitly use native mode.
 
-Setup checks out [StreamDiffusion revision `b623251`](https://github.com/cumulo-autumn/StreamDiffusion/commit/b623251dc055e1fd858d53509aa43e09dfc5cdc0) and installs core dependencies together using the compatibility pins in `colab_setup.py`. The notebook bundles the server, shared protocol, and launcher sources; no manual helper uploads are required.
+Colab and workstation setup reuse the pinned StreamDiffusion revision when it is already on disk and fetch it when it is missing. The Colab notebook bundles the server, shared protocol, and launcher sources. Setup installs the compatible dependencies listed in `colab_setup.py`. [Pinned StreamDiffusion revision](https://github.com/cumulo-autumn/StreamDiffusion/commit/b623251dc055e1fd858d53509aa43e09dfc5cdc0)
 
 #### Keep Colab models and package downloads in Google Drive
 

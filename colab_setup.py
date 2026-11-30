@@ -228,16 +228,30 @@ def configure_model_cache(use_google_drive=False, drive_folder=DEFAULT_DRIVE_MOD
     return cache
 
 
+def checkout_streamdiffusion(root):
+    root = Path(root).resolve()
+    if not root.exists():
+        subprocess.run(['git', 'clone', 'https://github.com/cumulo-autumn/StreamDiffusion.git', str(root)], check=True)
+    git = ['git', '-C', str(root)]
+    worktree = subprocess.run([*git, 'rev-parse', '--show-toplevel'], capture_output=True, encoding='utf-8')
+    if worktree.returncode != 0 or Path(worktree.stdout.rstrip('\r\n')).resolve() != root:
+        raise RuntimeError(f'StreamDiffusion source folder must be its own Git checkout: {root}')
+    available = subprocess.run([*git, 'cat-file', '-e', f'{UPSTREAM_REVISION}^{{commit}}'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if available.returncode != 0:
+        subprocess.run([*git, 'fetch', '--depth', '1', 'origin', UPSTREAM_REVISION], check=True)
+    else:
+        print('StreamDiffusion source: reusing the pinned revision on disk.', flush=True)
+    subprocess.run([*git, 'checkout', '--detach', UPSTREAM_REVISION], check=True)
+
+
 def setup_environment(root='/content/StreamDiffusion', use_google_drive=False,
                       drive_model_folder=DEFAULT_DRIVE_MODEL_FOLDER):
     if platform.system() != 'Linux':
         raise RuntimeError('This setup targets Google Colab Linux GPU runtimes.')
     configure_model_cache(use_google_drive, drive_model_folder)
     root = Path(root).resolve()
-    if not root.exists():
-        subprocess.run(['git', 'clone', 'https://github.com/cumulo-autumn/StreamDiffusion.git', str(root)], check=True)
-    subprocess.run(['git', '-C', str(root), 'fetch', '--depth', '1', 'origin', UPSTREAM_REVISION], check=True)
-    subprocess.run(['git', '-C', str(root), 'checkout', '--detach', UPSTREAM_REVISION], check=True)
+    checkout_streamdiffusion(root)
     os.chdir(root)
     # Resolve the editable package and compatibility pins together so a later
     # install cannot silently undo earlier transformer/hub constraints.

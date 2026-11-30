@@ -9,6 +9,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 import build_clean_toe as builder
 import colab_launcher
@@ -111,6 +112,36 @@ class ProjectToolsChecks(unittest.TestCase):
         with patch.object(colab_launcher.time, 'monotonic', side_effect=[0, 2]):
             with self.assertRaises(TimeoutError):
                 session.wait_for_ready()
+
+    def test_tunnel_url_requires_a_healthy_response_after_registration(self):
+        session = colab_launcher.BridgeSession(root=self.root)
+        session.tunnel_url = 'https://bridge.trycloudflare.com'
+        url = session.tunnel_url + '/health'
+        status = {'ready': True, 'session_id': session.session_id}
+        responses = [HTTPError(url, 502, 'Bad Gateway', {}, None), io.StringIO('[]'),
+                     io.StringIO(json.dumps(status))]
+        with patch.object(colab_launcher.urllib.request, 'urlopen', side_effect=responses) as request, \
+                patch.object(colab_launcher.time, 'sleep'), patch('builtins.print'):
+            self.assertEqual(session.wait_for_tunnel(), 'wss://bridge.trycloudflare.com/ws/stream')
+        self.assertEqual([call.args[0] for call in request.call_args_list], [url] * 3)
+
+    def test_tunnel_does_not_publish_a_different_server_session(self):
+        session = colab_launcher.BridgeSession(root=self.root)
+        session.tunnel_url = 'https://bridge.trycloudflare.com'
+        response = io.StringIO('{"ready": true, "session_id": "different"}')
+        with patch.object(colab_launcher.urllib.request, 'urlopen', return_value=response), patch('builtins.print'):
+            with self.assertRaisesRegex(RuntimeError, 'different server session'):
+                session.wait_for_tunnel()
+
+    def test_tunnel_timeout_reports_the_last_http_failure(self):
+        session = colab_launcher.BridgeSession(root=self.root, tunnel_timeout=1)
+        session.tunnel_url = 'https://bridge.trycloudflare.com'
+        failure = HTTPError(session.tunnel_url + '/health', 502, 'Bad Gateway', {}, None)
+        with patch.object(colab_launcher.urllib.request, 'urlopen', side_effect=failure), \
+                patch.object(colab_launcher.time, 'monotonic', side_effect=[0, 0.5, 1]), \
+                patch.object(colab_launcher.time, 'sleep'), patch('builtins.print'):
+            with self.assertRaisesRegex(TimeoutError, 'HTTP 502.*bridge_logs/tunnel.log'):
+                session.wait_for_tunnel()
 
     def test_tunnel_protocol_is_validated_and_forwarded_without_changing_gpu_settings(self):
         with self.assertRaisesRegex(ValueError, 'Tunnel protocol'):

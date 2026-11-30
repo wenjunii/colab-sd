@@ -1,4 +1,5 @@
 """Own and monitor a bridge server and optional tunnel on Colab or a workstation."""
+import http.client
 import json
 import math
 import os
@@ -111,42 +112,65 @@ class BridgeSession:
             if code is not None:
                 raise RuntimeError(f'{name} exited with code {code}. See {self.root / "bridge_logs" / (name + ".log")}')
 
+    def _probe_health(self, url, timeout):
+        """Return a short retry reason, or validate that the ready server is ours."""
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response:
+                status = json.loads(response.read(65536))
+        except urllib.error.HTTPError as error:
+            error.close()
+            return f'HTTP {error.code}'
+        except (OSError, http.client.HTTPException):
+            return 'connection unavailable'
+        except (ValueError, RecursionError):
+            return 'invalid health response'
+        if not isinstance(status, dict):
+            return 'invalid health response'
+        if status.get('ready') is not True:
+            return 'bridge is still preparing'
+        # Verify the server through both the local socket and the public route.
+        if status.get('session_id') != self.session_id:
+            raise RuntimeError('Health endpoint belongs to a different server session.')
+        if self.backend != 'sd-turbo' and status.get('backend') != self.backend:
+            raise RuntimeError(f'{self.backend} was requested but the server reports a different backend.')
+        if self.diffusion_model == 'sdxl-turbo' and status.get('diffusion_model') != self.diffusion_model:
+            raise RuntimeError('SDXL-Turbo was requested but the server reports a different model.')
+        if (self._expected_prompt_seed_model == 'sdxl-turbo'
+                and status.get('world_seed_model') != 'sdxl-turbo'):
+            raise RuntimeError('SDXL-Turbo prompt seeds were requested but are not active; update the Waypoint server scripts.')
+        if self.tensorrt and not str(status.get('engine', '')).startswith('TensorRT'):
+            raise RuntimeError('TensorRT was requested but is not active. Inspect bridge_logs/server.log; no endpoint was published.')
+        return None
+
     def wait_for_ready(self):
         deadline = time.monotonic() + self.startup_timeout
-        while time.monotonic() < deadline:
+        reason = 'health check incomplete'
+        while (remaining := deadline - time.monotonic()) > 0:
             self.pump_logs()
             self._check_processes()
-            try:
-                with urllib.request.urlopen(self.endpoint(path='/health'), timeout=2) as response:
-                    status = json.load(response)
-                    if status.get('ready') is True:
-                        # A process that wins a bind race must not be published
-                        # as this launcher's successfully started GPU server.
-                        if status.get('session_id') != self.session_id:
-                            raise RuntimeError('Health endpoint belongs to a different server session.')
-                        if self.backend != 'sd-turbo' and status.get('backend') != self.backend:
-                            raise RuntimeError(f'{self.backend} was requested but the server reports a different backend.')
-                        if self.diffusion_model == 'sdxl-turbo' and status.get('diffusion_model') != self.diffusion_model:
-                            raise RuntimeError('SDXL-Turbo was requested but the server reports a different model.')
-                        if (self._expected_prompt_seed_model == 'sdxl-turbo'
-                                and status.get('world_seed_model') != 'sdxl-turbo'):
-                            raise RuntimeError('SDXL-Turbo prompt seeds were requested but are not active; update the Waypoint server scripts.')
-                        if self.tensorrt and not str(status.get('engine', '')).startswith('TensorRT'):
-                            raise RuntimeError('TensorRT was requested but is not active. Inspect bridge_logs/server.log; no endpoint was published.')
-                        return
-            except (OSError, ValueError, urllib.error.URLError):
-                pass
-            time.sleep(0.2)
-        raise TimeoutError('Server startup timed out. Review bridge_logs/server.log; TensorRT compilation may need more time.')
+            reason = self._probe_health(self.endpoint(path='/health'), min(2, remaining))
+            if reason is None:
+                return
+            time.sleep(min(0.2, remaining))
+        raise TimeoutError(f'Server startup timed out ({reason}). Review bridge_logs/server.log.')
 
     def wait_for_tunnel(self):
         deadline = time.monotonic() + self.tunnel_timeout
-        while time.monotonic() < deadline:
+        reason = None
+        while (remaining := deadline - time.monotonic()) > 0:
             self.pump_logs()
             self._check_processes()
             if self.tunnel_url:
-                return self.tunnel_url.replace('https://', 'wss://') + '/ws/stream'
-            time.sleep(0.2)
+                if reason is None:
+                    print('Cloudflare URL assigned. Checking bridge reachability...', flush=True)
+                reason = self._probe_health(self.tunnel_url + '/health', min(5, remaining))
+                if reason is None:
+                    return self.tunnel_url.replace('https://', 'wss://', 1) + '/ws/stream'
+                time.sleep(min(1, remaining))
+            else:
+                time.sleep(min(0.2, remaining))
+        if reason is not None:
+            raise TimeoutError(f'Cloudflare health check timed out ({reason}). Review bridge_logs/tunnel.log.')
         raise TimeoutError('Cloudflare did not provide a tunnel URL. Review bridge_logs/tunnel.log.')
 
     def start(self):
