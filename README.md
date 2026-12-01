@@ -630,6 +630,8 @@ Output JPEG quality adapts without changing the selected dimensions. **Video Qua
 
 Every WebSocket packet remains at most 2048 payload bytes plus its three-byte header. WebSocket per-message deflate is disabled because the images are already JPEG-compressed. TouchDesigner displays the latest received frame once per timeline frame and caches its decoded pixels for repeated cooks. The WebSocket DAT tables retain only two message rows, while callbacks process all received packets. Snapshot metadata records the actual frame dimensions and delivery diagnostics. The server logs a `delivery:` summary every ten seconds with frame size, send time, display acknowledgement RTT, buffer wait, client cook time, and window occupancy. Send time measures handing bytes to the socket; it does not prove the client has received them.
 
+If the WebSocket video buffer stays full for 10 seconds while the server is waiting to send and no display acknowledgement arrives, the server releases the old frame credits and allows one recovery frame. The server restores the configured buffer after TouchDesigner acknowledges that frame. If the acknowledgement is still missing, delivery holds at one pending frame and controls and pings stay available. The server log records the stall and recovery.
+
 ---
 
 ## 💡 Tips & Troubleshooting
