@@ -133,6 +133,7 @@ try:
 except ValueError:
     logger.warning("Invalid MAX_STREAM_FPS; using 60")
     max_stream_fps = 60.0
+FRAME_ACK_STALL_SECONDS = 10.0
 prompt_embedding_cache = {}
 applied_prompt_state = None
 telemetry_lock = threading.Lock()
@@ -861,6 +862,8 @@ async def websocket_stream_endpoint(websocket: WebSocket):
     video_quality = 'balanced'
     image_codec = 'jpeg'
     outstanding_frames = {}
+    last_ack_at = 0.0
+    waiting_for_recovery_ack = False
     stop_event = asyncio.Event()
     frame_available = asyncio.Event()
     control_available = asyncio.Event()
@@ -875,21 +878,36 @@ async def websocket_stream_endpoint(websocket: WebSocket):
     def rtc_active():
         return rtc is not None and rtc.connected
 
+    def reset_frame_credits(recovering=False):
+        nonlocal waiting_for_recovery_ack
+        waiting_for_recovery_ack = recovering
+        outstanding_frames.clear()
+        frame_credit.set()
+        for key in ('delivery_ms', 'display_ms', 'client_frame_ms'):
+            latest_stats.pop(key, None)
+
     async def send_json(data):
         if data.get('type') in ('rtc_state', 'rtc_closed'):
-            outstanding_frames.clear()
-            frame_credit.set()
-            for key in ('delivery_ms', 'display_ms', 'client_frame_ms'):
-                latest_stats.pop(key, None)
+            reset_frame_credits()
         async with send_lock:
             await websocket.send_text(json.dumps(data))
 
     async def wait_for_frame_credit():
         started = time.perf_counter()
-        while not rtc_active() and ack_enabled and len(outstanding_frames) >= frame_window:
+        while (not rtc_active() and ack_enabled
+               and len(outstanding_frames) >= (1 if waiting_for_recovery_ack else frame_window)):
             frame_credit.clear()
+            if waiting_for_recovery_ack:
+                await frame_credit.wait()
+                continue
+            remaining = max(started, last_ack_at) + FRAME_ACK_STALL_SECONDS - time.perf_counter()
+            if remaining <= 0:
+                logger.warning('Video buffer full for %.0fs without a display ACK. Allowing one recovery frame.',
+                               FRAME_ACK_STALL_SECONDS)
+                reset_frame_credits(recovering=True)
+                break
             try:
-                await asyncio.wait_for(frame_credit.wait(), timeout=.1)
+                await asyncio.wait_for(frame_credit.wait(), timeout=remaining)
             except asyncio.TimeoutError:
                 pass
         return (time.perf_counter() - started) * 1000
@@ -1169,8 +1187,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                         elif transport == 'websocket' and rtc is not None:
                             await rtc.close()
                             rtc = None
-                            outstanding_frames.clear()
-                            frame_credit.set()
+                            reset_frame_credits()
                         if data.get('frame_ack') is True:
                             ack_enabled, frame_window = True, value
                             frame_credit.set()
@@ -1183,15 +1200,17 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                     elif data.get('type') == 'rtc_stop':
                         if rtc is not None and data.get('session') == rtc.session:
                             await rtc.fail('WebRTC receiver unavailable; using WebSocket video')
-                            outstanding_frames.clear()
-                            frame_credit.set()
                     elif data.get('type') == 'frame_ack':
                         frame_id = data.get('frame_id')
                         if isinstance(frame_id, int) and not isinstance(frame_id, bool):
                             sent = outstanding_frames.pop(frame_id, None)
                             if sent is not None:
+                                if waiting_for_recovery_ack:
+                                    logger.info('Recovery frame acknowledged. Restoring the video buffer to %d.', frame_window)
+                                waiting_for_recovery_ack = False
+                                last_ack_at = time.perf_counter()
                                 frame_credit.set()
-                                latest_stats['delivery_ms'] = round((time.perf_counter() - sent) * 1000, 1)
+                                latest_stats['delivery_ms'] = round((last_ack_at - sent) * 1000, 1)
                                 for name in ('display_ms', 'client_frame_ms'):
                                     value = data.get(name)
                                     if (isinstance(value, (int, float)) and not isinstance(value, bool)

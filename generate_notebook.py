@@ -46,6 +46,10 @@ Fast JPEG instead. Balanced JPEG remains the default; WebRTC uses VP8 independen
 Changing image quality does not reload models or rebuild TensorRT engines, and does
 not increase a model's generation rate.
 
+If the WebSocket video buffer stays full for 10 seconds without display
+acknowledgement, the bridge allows one recovery frame. Acknowledging that frame
+restores the configured buffer. Check the server log for the recovery message.
+
 An approved Tailscale userspace TCP route can carry WebSocket images, but does not
 transparently carry native WebRTC UDP. Normal notebook launches still use Cloudflare;
 Tailscale setup and private launch settings are described in the project README.

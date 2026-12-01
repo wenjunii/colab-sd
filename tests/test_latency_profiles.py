@@ -40,6 +40,39 @@ class LatencyChecks(unittest.IsolatedAsyncioTestCase):
                 await ws.close()
                 await asyncio.wait_for(task, 2)
 
+    async def test_full_video_buffer_allows_one_recovery_frame_until_it_is_acknowledged(self):
+        ws = FakeWebSocket()
+        stall_seconds = .12
+        await ws.incoming.put({'text': '{"type":"client_options","frame_ack":true,"frame_window":3}'})
+        with patch.multiple(server, pipeline_ready=True, current_mode='txt2img', active_client=None,
+                            FRAME_ACK_STALL_SECONDS=stall_seconds, access_token=''), \
+                patch.object(server, 'process_frame', return_value=(b'jpeg', 1, 2)) as process, \
+                patch.object(server, 'get_gpu_telemetry', return_value=('--', '--')), \
+                self.assertLogs(server.logger, level='WARNING') as logs:
+            task = asyncio.create_task(server.websocket_stream_endpoint(ws))
+            try:
+                await until(lambda: len(ws.binary) >= 4)
+                self.assertEqual(len(ws.binary), 4)
+                self.assertEqual(process.call_count, 4)
+                stale_id, recovery_id = ws.binary[0][0], ws.binary[3][0]
+                await ws.incoming.put({'text': json.dumps({'type': 'frame_ack', 'frame_id': stale_id})})
+                await ws.incoming.put({'text': '{"type":"ping","sent_at":42}'})
+                await until(lambda: any(item.get('type') == 'pong' for item in ws.text))
+                await asyncio.sleep(stall_seconds * 2)
+                self.assertEqual(len(ws.binary), 4)
+                self.assertEqual(process.call_count, 4)
+                self.assertIs(server.active_client, ws)
+
+                with patch.object(server, 'FRAME_ACK_STALL_SECONDS', 10):
+                    await ws.incoming.put({'text': json.dumps({'type': 'frame_ack', 'frame_id': recovery_id})})
+                    await until(lambda: len(ws.binary) >= 7)
+                    self.assertEqual(len(ws.binary), 7)
+                    self.assertEqual(process.call_count, 7)
+                self.assertEqual(sum('Allowing one recovery frame' in line for line in logs.output), 1)
+            finally:
+                await ws.close()
+                await asyncio.wait_for(task, 2)
+
     async def test_probe_remains_independent_of_a_slow_video_send(self):
         class SlowVideo(FakeWebSocket):
             async def send_bytes(self, data):
