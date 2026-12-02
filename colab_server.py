@@ -1011,8 +1011,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                 if mode == "img2img":
                     await frame_available.wait()
                     frame_available.clear()
-                    frame_bytes, pending_frame = pending_frame, None
-                    if frame_bytes is None:
+                    if pending_frame is None:
                         continue
                 elif not pipeline_ready or current_mode != mode:
                     await asyncio.sleep(0.01)
@@ -1023,9 +1022,8 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                     if not ack_enabled:
                         await asyncio.sleep(0.02)
                         continue
-                    if mode == 'world' and pending_frame is not None:
-                        frame_bytes, pending_frame = pending_frame, None
-                    elif not (ltx_backend.can_deliver if mode == 'ltx' else stateful_backend().can_generate):
+                    seed_pending = mode == 'world' and pending_frame is not None
+                    if not seed_pending and not (ltx_backend.can_deliver if mode == 'ltx' else stateful_backend().can_generate):
                         await asyncio.sleep(0.02)
                         continue
 
@@ -1034,9 +1032,13 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                 credit_ms = await wait_for_frame_credit()
                 if not pipeline_ready or current_mode != mode:
                     continue
-                if mode == 'img2img' and pending_frame is not None:
+                if mode in ('img2img', 'world'):
+                    # Leave input replaceable or clearable by controls until it
+                    # can actually be handed to the model.
                     frame_bytes, pending_frame = pending_frame, None
                     frame_available.clear()
+                    if mode == 'img2img' and frame_bytes is None:
+                        continue
                 started = time.perf_counter()
                 revision = pipeline_revision
                 frame_quality = video_quality
@@ -1076,9 +1078,11 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                         logger.info("%s: frame #%d (inference %.1fms, processing %.1fms, transport=%s)",
                                     mode, frame_count, inf_ms, process_ms,
                                     'WebRTC VP8' if raw_output else f'{frame_codec.upper()} {len(jpg_bytes)} bytes')
-                if mode in ('txt2img', 'world', 'krea', 'ltx'):
-                    fps = min(max_stream_fps, ltx_backend.playback_fps) if mode == 'ltx' else max_stream_fps
-                    await asyncio.sleep(max(0.0, 1.0 / fps - (time.perf_counter() - started)))
+                fps = min(max_stream_fps, ltx_backend.playback_fps) if mode == 'ltx' else max_stream_fps
+                next_frame_at = started + 1.0 / fps
+                # Recheck the deadline when a timer wakes early.
+                while (delay := next_frame_at - time.perf_counter()) > 0:
+                    await asyncio.sleep(delay)
             except (WebSocketDisconnect, RuntimeError, OSError):
                 logger.exception("Streaming stopped in %s", mode)
                 stop_event.set()

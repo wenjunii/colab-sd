@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +16,66 @@ from test_streaming import FakeWebSocket, until, Par
 
 
 class LatencyChecks(unittest.IsolatedAsyncioTestCase):
+    async def test_img2img_fps_limit_keeps_the_latest_pending_input(self):
+        ws = FakeWebSocket()
+        starts = []
+
+        def process(mode, data, budget):
+            starts.append(time.perf_counter())
+            return data[2:], 1, 2
+
+        with patch.multiple(server, pipeline_ready=True, current_mode='img2img', active_client=None,
+                            max_stream_fps=4, access_token=''), \
+                patch.object(server, 'process_frame', side_effect=process), \
+                patch.object(server, 'get_gpu_telemetry', return_value=('--', '--')):
+            task = asyncio.create_task(server.websocket_stream_endpoint(ws))
+            try:
+                await ws.incoming.put({'bytes': b'\xff\xd8first'})
+                await until(lambda: len(ws.binary) == 1)
+                ws.incoming.put_nowait({'bytes': b'\xff\xd8older'})
+                ws.incoming.put_nowait({'bytes': b'\xff\xd8newest'})
+                await until(lambda: len(ws.binary) >= 2)
+                self.assertEqual([frame[3:] for frame in ws.binary], [b'first', b'newest'])
+                # Allow for executor scheduling between the server deadline
+                # and the worker's observed start time.
+                self.assertGreaterEqual(starts[1] - starts[0], .22)
+            finally:
+                await ws.close()
+                await asyncio.wait_for(task, 2)
+
+    async def test_resize_drops_the_img2img_input_waiting_for_output_credit(self):
+        ws = FakeWebSocket()
+        await ws.incoming.put({'text': '{"type":"client_options","frame_ack":true,"frame_window":1}'})
+
+        def resize(data):
+            server.output_width, server.output_height = data['width'], data['height']
+            server.pipeline_revision += 1
+
+        with patch.multiple(server, pipeline_ready=True, current_mode='img2img', active_client=None,
+                            output_width=512, output_height=512, pipeline_revision=0,
+                            max_stream_fps=120, enable_tensorrt=False, access_token=''), \
+                patch.object(server, 'apply_controls', side_effect=resize), \
+                patch.object(server, 'process_frame', side_effect=lambda mode, data, budget: (data[2:], 1, 2)), \
+                patch.object(server, 'get_gpu_telemetry', return_value=('--', '--')):
+            task = asyncio.create_task(server.websocket_stream_endpoint(ws))
+            try:
+                await ws.incoming.put({'bytes': b'\xff\xd8first'})
+                await until(lambda: ws.binary)
+                await ws.incoming.put({'bytes': b'\xff\xd8old-size'})
+                await asyncio.sleep(.05)
+                await ws.incoming.put({'text': '{"type":"control","width":384,"height":384}'})
+                await until(lambda: any(item.get('type') == 'configured' for item in ws.text))
+                frame_id = ws.binary[0][0]
+                await ws.incoming.put({'text': json.dumps({'type': 'frame_ack', 'frame_id': frame_id})})
+                await asyncio.sleep(.05)
+                self.assertEqual(len(ws.binary), 1)
+                await ws.incoming.put({'bytes': b'\xff\xd8new-size'})
+                await until(lambda: len(ws.binary) >= 2)
+                self.assertEqual([frame[3:] for frame in ws.binary], [b'first', b'new-size'])
+            finally:
+                await ws.close()
+                await asyncio.wait_for(task, 2)
+
     async def test_render_acknowledgements_bound_the_video_queue_without_blocking_ping(self):
         ws = FakeWebSocket()
         with patch.multiple(server, pipeline_ready=True, current_mode='txt2img', enable_tensorrt=False), \

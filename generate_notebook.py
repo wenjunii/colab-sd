@@ -80,6 +80,8 @@ Keep the cache private; full-weight engine archives use several GB per resolutio
 
 Supports text/image generation, prompt blending, audio controls, telemetry, snapshots,
 and 16 output presets up to 1024 x 768 (or 768 x 1024 portrait). Default: 512 x 512.
+`MAX_FPS` caps both text-to-image and image-to-image. The server keeps the newest
+camera frame waiting for inference while delivery is paced.
 Select `DIFFUSION_MODEL` in Step 4. SD-Turbo remains the default. SDXL-Turbo uses two
 text encoders, pooled text/size conditioning and its matching TinyVAE; it is heavier.
 Its adapter uses the same StreamDiffusion batching and both generation modes. SDXL
@@ -143,6 +145,7 @@ Server and tunnel logs are saved in `bridge_logs/` inside the Colab runtime.
         # @markdown TensorRT may take several minutes to compile engines for a new output size.
         ENABLE_TENSORRT = False # @param {type:"boolean"}
         DIFFUSION_MODEL = "sd-turbo" # @param ["sd-turbo", "sdxl-turbo"]
+        # @markdown Maximum server FPS for either generation mode, from 1 to 120.
         MAX_FPS = 60 # @param {type:"integer"}
         # @markdown HTTP/2 improved the tested Colab route. Compare auto/quic if RTT remains high.
         TUNNEL_PROTOCOL = "http2" # @param ["http2", "auto", "quic"]
