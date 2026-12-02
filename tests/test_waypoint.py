@@ -282,6 +282,33 @@ class WaypointChecks(unittest.TestCase):
 
 
 class WorldTransportChecks(unittest.IsolatedAsyncioTestCase):
+    async def test_newest_seed_wins_while_websocket_output_is_full(self):
+        backend, ws = fake_backend(), FakeWebSocket()
+        backend.set_seed_image(seed_jpeg())
+        latest_seed = cv2.imencode('.jpg', np.full((90, 160, 3), (0, 255, 0), np.uint8))[1].tobytes()
+        await ws.incoming.put({'text': '{"type":"client_options","frame_ack":true,"frame_window":1}'})
+        with patch.multiple(server, is_world_backend=True, world_backend=backend,
+                            pipeline_ready=True, current_mode='world', output_width=1280,
+                            output_height=720, max_stream_fps=120, active_client=None, access_token=''), \
+                patch.object(backend, 'set_seed_image', wraps=backend.set_seed_image) as reseed, \
+                patch.object(server, 'get_gpu_telemetry', return_value=('--', '--')):
+            task = asyncio.create_task(server.websocket_stream_endpoint(ws))
+            try:
+                await until(lambda: ws.binary)
+                first_id = ws.binary[0][0]
+                await ws.incoming.put({'text': '{"type":"world_seed"}'})
+                await ws.incoming.put({'bytes': seed_jpeg()})
+                await asyncio.sleep(.05)
+                reseed.assert_not_called()
+                await ws.incoming.put({'text': '{"type":"world_seed"}'})
+                await ws.incoming.put({'bytes': latest_seed})
+                await ws.incoming.put({'text': json.dumps({'type': 'frame_ack', 'frame_id': first_id})})
+                await until(lambda: any(chunk[0] != first_id for chunk in ws.binary))
+                reseed.assert_called_once_with(latest_seed)
+            finally:
+                await ws.close()
+                await asyncio.wait_for(task, 3)
+
     async def test_progress_and_pings_arrive_while_first_seed_blocks_gpu_worker(self):
         backend, ws = fake_backend(), FakeWebSocket()
         started, release = threading.Event(), threading.Event()

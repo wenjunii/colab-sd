@@ -601,9 +601,9 @@ Instead of flooding the network on a blind timer, TouchDesigner employs **reacti
 * On the next frame start, TouchDesigner samples the freshest camera/noise input and transmits frame $N+1$.
 * A $250\text{ ms}$ watchdog timer automatically recovers streaming if a packet is ever dropped on the internet.
 * Uploads are paced by responses and TouchDesigner's timeline, without the old fixed 33ms throttle. The upload branch downsamples on the GPU before texture readback, keeping the output ratio with its longest edge at 256px. The comparison input matches the selected output dimensions.
-* Colab receives while inference runs, retaining only the newest waiting input frame. Rapid control updates similarly merge into the latest values while the model worker is busy.
+* The server keeps only the newest waiting camera frame during inference, FPS pacing or a full output buffer. A resolution reload clears queued camera input. If another Waypoint seed arrives while delivery is blocked, the newest waiting seed is used. Rapid control updates merge into the latest values while the model worker is busy.
 * All model operations share one worker to prevent concurrent mutation of the shared pipelines. JPEG processing and cached GPU telemetry run off the WebSocket event loop; telemetry sampling does not pause frame generation.
-* Text generation has a configurable ceiling of 60 FPS (`MAX_STREAM_FPS` environment variable, range 1–120), replacing the old 25 FPS ceiling. This is a pacing limit, not a promised delivery rate.
+* The server applies the configured FPS ceiling to every generation mode. Set `MAX_FPS` in the StreamDiffusion Colab notebook or `--max-fps` on a workstation. StreamDiffusion defaults to 60 FPS in both text-to-image and image-to-image. The range is 1–120 FPS. Inference and delivery can run slower than the ceiling.
 * Both modes negotiate a bounded output window (three frames by default). TouchDesigner acknowledges completed frames after its next display cook; generation waits when the window is full. This prevents sustained production from building an unbounded TCP video backlog. Older clients retain the previous streaming behavior.
 * Control replies can interleave between binary chunks. A second `/ws/ping` WebSocket measures application RTT independently of video traffic and uses the same workstation authentication.
 
