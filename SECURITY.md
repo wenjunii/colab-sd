@@ -17,7 +17,7 @@ To audit the installed development environment:
 
 ## WebRTC transport
 
-All server backends add aiortc 1.15.0 and PyAV 17.1.0; LTX's PyAV pin is aligned with aiortc's supported range. CPU CI exercises actual VP8 encoding/decoding, negotiation and fallback. GPU model performance and remote NAT/TURN connectivity are separate validations. TouchDesigner uses native WebRTC operators and receives no installed Python packages.
+All server backends use aiortc 1.17.2 and PyAV 17.1.0. CPU CI exercises actual VP8 encoding and decoding, negotiation, and fallback. The upgrade includes support for DTLS handshakes with cryptography 51 and OpenSSL 4.1. TouchDesigner uses native WebRTC operators. [aiortc release notes](https://github.com/aiortc/aiortc/blob/1.17.2/docs/changelog.rst)
 
 WebRTC signaling, SDP and candidates use the existing authenticated single-controller WebSocket. There is no additional anonymous signaling endpoint. Client messages cannot supply ICE server URLs or provider API keys; only server environment/Colab Secrets or a workstation's private `--ice-servers-file` configure ICE. Answers/candidates are scoped to a random connection-session ID and bounded in size/count. Failed setup reports a generic reason without provider responses, URLs or credentials. The relay credential API runs off the event loop with a bounded timeout. Media uses WebRTC's DTLS/SRTP; the control socket must use a trusted LAN/private tailnet or TLS (`wss`) on public networks.
 

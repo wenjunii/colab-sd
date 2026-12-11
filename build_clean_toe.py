@@ -6,9 +6,12 @@ from pathlib import Path
 import tempfile
 import argparse
 import re
-from bridge_protocol import OUTPUT_PRESETS
+from bridge_protocol import OUTPUT_PRESETS, UPLOAD_ID_PREFIX, UPLOAD_ID_BYTES, UPLOAD_ID_HEADER_SIZE
 
 WEBRTC_CODE = (Path(__file__).resolve().parent / 'td_webrtc_callbacks.py').read_text(encoding='utf-8')
+UPLOAD_ID_CONSTANTS = (f'UPLOAD_ID_PREFIX = {UPLOAD_ID_PREFIX!r}\n'
+                       f'UPLOAD_ID_BYTES = {UPLOAD_ID_BYTES}\n'
+                       f'UPLOAD_ID_HEADER_SIZE = {UPLOAD_ID_HEADER_SIZE}\n')
 
 
 def resolution_parameter():
@@ -111,7 +114,7 @@ def onCook(scriptOp):
         print('[StreamDiffusion] Error in script_receiver onCook:', e)
 '''
 
-WEBSOCKET_CODE = '''import json
+WEBSOCKET_CODE = UPLOAD_ID_CONSTANTS + '''import json
 import time
 
 # me - this DAT
@@ -165,6 +168,8 @@ def onDisconnect(dat):
     parent().store('world_status', '')
     parent().store('frame_ack_supported', False)
     parent().store('pending_frame_acks', [])
+    parent().store('upload_id_echo', False)
+    parent().store('upload_send_times', {})
     parent().store('display_pending', False)
     probe = op('latency_ws')
     if probe:
@@ -225,7 +230,7 @@ def onReceiveText(dat, rowIndex, message):
             for field in ('frame_bytes', 'delivery_ms', 'display_ms', 'credit_wait_ms'):
                 data.pop(field, None)
             for name, value in (('Framesize', 'RTP video'), ('Deliverytime', '-- ms'),
-                                ('Cooktime', '-- ms'), ('Streamwait', '-- ms')):
+                                ('Cooktime', '-- ms'), ('Streamwait', '-- ms'), ('Frametime', '-- ms')):
                 par = getattr(parent().par, name, None)
                 if par is not None:
                     par.val = value
@@ -304,6 +309,8 @@ def onReceiveText(dat, rowIndex, message):
             parent().store('connected', True)
             parent().store('handshake_complete', True)
             parent().store('frame_ack_supported', bool(data.get('frame_ack', False)))
+            parent().store('upload_id_echo', data.get('upload_id_echo') is True)
+            parent().store('upload_send_times', {})
             parent().store('video_transports', data.get('video_transports', ['websocket']))
             parent().store('video_quality_profiles', data.get('video_quality_profiles', ['fast', 'balanced', 'detail']))
             parent().store('image_codecs', data.get('image_codecs', ['jpeg']))
@@ -440,6 +447,10 @@ def onReceiveBinary(dat, contents):
     
     if len(frame_chunks) == total_chunks:
         assembled = b"".join(frame_chunks[i] for i in range(total_chunks))
+        upload_id = None
+        if assembled.startswith(UPLOAD_ID_PREFIX) and len(assembled) > UPLOAD_ID_HEADER_SIZE:
+            upload_id = int.from_bytes(assembled[len(UPLOAD_ID_PREFIX):UPLOAD_ID_HEADER_SIZE], 'big')
+            assembled = assembled[UPLOAD_ID_HEADER_SIZE:]
         last_frame_bytes = assembled
         parent().store('last_frame_bytes', assembled)
         parent().store('display_pending', True)
@@ -457,13 +468,17 @@ def onReceiveBinary(dat, contents):
         fps_frame_count += 1
         
         now = time.perf_counter()
-        # Input-to-result round trip includes inference and image transport.
-        last_send_time = parent().fetch('last_send_time', 0.0)
-        if last_send_time > 0 and parent().par.Mode.eval() == 'img2img':
-            rtt = (now - last_send_time) * 1000.0
-            p_frame = getattr(parent().par, 'Frametime', None)
-            if p_frame is not None:
-                p_frame.val = f"{rtt:.1f} ms"
+        p_frame = getattr(parent().par, 'Frametime', None)
+        if p_frame is not None:
+            sent_at = None
+            mode = getattr(parent().par, 'Mode', None)
+            if mode is not None and mode.eval() == 'img2img' and not parent().fetch('rtc_video_active', False):
+                if parent().fetch('upload_id_echo', False):
+                    sent_at = parent().fetch('upload_send_times', {}).pop(upload_id, None)
+                else:
+                    sent_at = parent().fetch('last_send_time', 0.0) or None
+            p_frame.val = (f"{(now - sent_at) * 1000:.1f} ms"
+                           if sent_at is not None and sent_at <= now else '-- ms')
             
         # Telemetry: Effective FPS
         elapsed = now - last_fps_time
@@ -655,7 +670,7 @@ def onReceiveText(dat, rowIndex, message):
         pass
 '''
 
-EXEC_SEND_FRAME_CODE = '''import cv2
+EXEC_SEND_FRAME_CODE = UPLOAD_ID_CONSTANTS + '''import cv2
 import numpy as np
 import time
 import random
@@ -863,18 +878,25 @@ def onFrameStart(frame):
             ret, buf = cv2.imencode('.jpg', img_small, [int(cv2.IMWRITE_JPEG_QUALITY), 55])
             if ret:
                 data = buf.tobytes()
+                frame_id_seq = (frame_id_seq + 1) % (1 << (8 * UPLOAD_ID_BYTES))
+                if parent().fetch('upload_id_echo', False) and not parent().fetch('rtc_video_active', False):
+                    data = UPLOAD_ID_PREFIX + frame_id_seq.to_bytes(UPLOAD_ID_BYTES, 'big') + data
+                    upload_times = parent().fetch('upload_send_times', {})
+                    upload_times[frame_id_seq] = time.perf_counter()
+                    if len(upload_times) > 512:
+                        del upload_times[next(iter(upload_times))]
+                    parent().store('upload_send_times', upload_times)
                 
                 # Chunk into <= 4096 byte slices to strictly stay under OpenSSL TLS record limit (16KB)
                 CHUNK_SIZE = 4096
                 total_chunks = (len(data) + CHUNK_SIZE - 1) // CHUNK_SIZE
-                frame_id_seq = (frame_id_seq + 1) % 256
                 
                 for chunk_idx in range(total_chunks):
                     start = chunk_idx * CHUNK_SIZE
                     end = min(start + CHUNK_SIZE, len(data))
                     chunk = data[start:end]
                     # 7-byte chunk header: b"FRM:" (4B) + frame_id (1B) + chunk_idx (1B) + total_chunks (1B)
-                    header = bytes([70, 82, 77, 58, frame_id_seq, chunk_idx, total_chunks])
+                    header = b'FRM:' + bytes([frame_id_seq % 256, chunk_idx, total_chunks])
                     ws.sendBinary(header + chunk)
                 
                 # Mark as waiting for server reply

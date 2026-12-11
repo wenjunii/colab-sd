@@ -88,6 +88,7 @@ from tensorrt_backend import compile_unet as compile_tensorrt_unet
 from webrtc_transport import WebRTCOutput, available as webrtc_available
 from bridge_protocol import (OUTPUT_RESOLUTIONS, PROTOCOL_VERSION, OUTPUT_CHUNK_BYTES,
                              MAX_INPUT_FRAME_BYTES, VIDEO_QUALITY_LIMITS, FrameAssembler,
+                             UPLOAD_ID_PREFIX, UPLOAD_ID_BYTES, UPLOAD_ID_HEADER_SIZE,
                              resolution, validate_controls, video_byte_budget)
 
 # Disable autograd globally for fast inference
@@ -912,9 +913,11 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                 pass
         return (time.perf_counter() - started) * 1000
 
-    async def send_chunked_frame(jpg_bytes):
+    async def send_chunked_frame(jpg_bytes, upload_id=None):
         nonlocal frame_counter
         chunk_size = OUTPUT_CHUNK_BYTES
+        if upload_id is not None and 0 < len(jpg_bytes) <= 255 * chunk_size - UPLOAD_ID_HEADER_SIZE:
+            jpg_bytes = UPLOAD_ID_PREFIX + upload_id.to_bytes(UPLOAD_ID_BYTES, 'big') + jpg_bytes
         total_chunks = (len(jpg_bytes) + chunk_size - 1) // chunk_size
         if not 1 <= total_chunks <= 255:
             raise ValueError("Output frame exceeds the binary protocol chunk limit")
@@ -1008,6 +1011,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
         while not stop_event.is_set():
             try:
                 frame_bytes = None
+                upload_id = None
                 if mode == "img2img":
                     await frame_available.wait()
                     frame_available.clear()
@@ -1039,6 +1043,12 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                     frame_available.clear()
                     if mode == 'img2img' and frame_bytes is None:
                         continue
+                if mode == 'img2img' and frame_bytes.startswith(UPLOAD_ID_PREFIX):
+                    if len(frame_bytes) <= UPLOAD_ID_HEADER_SIZE:
+                        continue
+                    upload_id = int.from_bytes(
+                        frame_bytes[len(UPLOAD_ID_PREFIX):UPLOAD_ID_HEADER_SIZE], 'big')
+                    frame_bytes = frame_bytes[UPLOAD_ID_HEADER_SIZE:]
                 started = time.perf_counter()
                 revision = pipeline_revision
                 frame_quality = video_quality
@@ -1066,7 +1076,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                         frame_credit.set()
                         send_ms, extra_credit_ms = 0.0, 0.0
                     else:
-                        send_ms, extra_credit_ms = await send_chunked_frame(jpg_bytes)
+                        send_ms, extra_credit_ms = await send_chunked_frame(jpg_bytes, upload_id)
                     frame_count += 1
                     latest_stats.update(inf_ms=round(inf_ms, 1), process_ms=round(process_ms, 1),
                                         mode=mode, strength=current_strength,
@@ -1132,6 +1142,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
             "protocol": PROTOCOL_VERSION, "ready": pipeline_ready,
             "vram": vram, "temp": temp,
             'resolution_locked': resolution_locked(), 'latency_probe': True, 'frame_ack': True,
+            'upload_id_echo': not (is_world_backend or is_krea_backend or is_ltx_backend),
             'video_quality_profiles': list(VIDEO_QUALITY_LIMITS),
             'image_codecs': ['jpeg', 'webp'] if pillow_features.check('webp') else ['jpeg'],
             'video_transports': ['websocket', 'webrtc'] if webrtc_available() else ['websocket'],
