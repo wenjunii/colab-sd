@@ -280,6 +280,39 @@ class WebSocketChecks(unittest.IsolatedAsyncioTestCase):
                 await ws.close()
                 await asyncio.wait_for(task, 2)
 
+    async def test_img2img_echoes_the_upload_id_that_reaches_inference(self):
+        ws = FakeWebSocket()
+        await ws.incoming.put({'text': '{"type":"client_options","frame_ack":true,"frame_window":1}'})
+        encoded = b'x' * (server.OUTPUT_CHUNK_BYTES + 4)
+
+        def upload(upload_id, image):
+            tag = server.UPLOAD_ID_PREFIX + upload_id.to_bytes(server.UPLOAD_ID_BYTES, 'big')
+            return {'bytes': b'FRM:' + bytes([upload_id % 256, 0, 1]) + tag + image}
+
+        with patch.multiple(server, pipeline_ready=True, current_mode='img2img', active_client=None,
+                            access_token=''), \
+                patch.object(server, 'process_frame', return_value=(encoded, 10, 12)) as process, \
+                patch.object(server, 'get_gpu_telemetry', return_value=('--', '--')):
+            task = asyncio.create_task(server.websocket_stream_endpoint(ws))
+            try:
+                await ws.incoming.put(upload(256, b'first'))
+                await until(lambda: len(ws.binary) == 2)
+                self.assertTrue(ws.text[0]['upload_id_echo'])
+                first_id = ws.binary[0][0]
+                await ws.incoming.put(upload(257, b'old'))
+                await ws.incoming.put(upload(258, b'latest'))
+                await ws.incoming.put({'text': json.dumps({'type': 'frame_ack', 'frame_id': first_id})})
+                await until(lambda: len(ws.binary) == 4)
+                self.assertEqual([call.args[1] for call in process.call_args_list], [b'first', b'latest'])
+                for start, upload_id in ((0, 256), (2, 258)):
+                    payload = b''.join(chunk[3:] for chunk in ws.binary[start:start + 2])
+                    tag = server.UPLOAD_ID_PREFIX + upload_id.to_bytes(server.UPLOAD_ID_BYTES, 'big')
+                    self.assertEqual(payload, tag + encoded)
+                self.assertTrue(all(len(chunk) <= server.OUTPUT_CHUNK_BYTES + 3 for chunk in ws.binary))
+            finally:
+                await ws.close()
+                await asyncio.wait_for(task, 2)
+
     async def test_resolution_reload_does_not_block_ping_or_queue_controls(self):
         ws = FakeWebSocket()
         started, release = threading.Event(), threading.Event()
@@ -482,9 +515,42 @@ class TouchDesignerChecks(unittest.TestCase):
         self.assertTrue(storage['can_send'])
         op.assert_not_called()
         self.assertEqual(pars.Ping.val, '')
+        self.assertGreaterEqual(float(pars.Frametime.val.split()[0]), 100)
         namespace['onReceiveText'](None, 0, json.dumps({'type': 'pong', 'sent_at': time.perf_counter() - 0.02}))
         self.assertGreaterEqual(float(pars.Streamrtt.val.split()[0]), 20)
         self.assertEqual(pars.Ping.val, '')
+
+    def test_frame_round_trip_matches_the_upload_before_a_watchdog_retry(self):
+        storage = {'connected': True, 'server_ready': True, 'upload_id_echo': True}
+        pars = SimpleNamespace(Mode=Par('img2img'), Audiorx=Par(False), Frametime=Par('-- ms'))
+        component = SimpleNamespace(par=pars, fetch=lambda key, default=None: storage.get(key, default),
+                                    store=lambda key, value: storage.__setitem__(key, value))
+        chunks = []
+        ws = SimpleNamespace(par=SimpleNamespace(active=Par(True)), sendText=Mock(), sendBinary=chunks.append)
+        cam = SimpleNamespace(cook=Mock(), numpyArray=lambda: np.zeros((8, 16, 4), dtype=np.float32))
+        ops = {'fit_send': cam, 'websocket1': ws}
+        api = {'parent': lambda: component, 'op': ops.get}
+        runner, callbacks = api.copy(), api.copy()
+        exec(builder.EXEC_SEND_FRAME_CODE, runner)
+        exec(builder.WEBSOCKET_CODE, callbacks)
+        clock = [10.0]
+        runner['time'] = callbacks['time'] = SimpleNamespace(perf_counter=lambda: clock[0])
+        runner['frame_id_seq'] = 255
+        with patch('builtins.print'):
+            runner['onFrameStart'](1)
+            clock[0] = 10.5
+            runner['onFrameStart'](2)
+
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual([chunk[4] for chunk in chunks], [0, 1])
+        first_payload = chunks[0][7:]
+        clock[0] = 10.55
+        callbacks['onReceiveBinary'](ws, bytes([1, 0, 1]) + first_payload)
+        self.assertEqual(pars.Frametime.val, '550.0 ms')
+        self.assertEqual(storage['last_frame_bytes'], first_payload[server.UPLOAD_ID_HEADER_SIZE:])
+        self.assertEqual(storage['upload_send_times'], {257: 10.5})
+        callbacks['onReceiveBinary'](ws, bytes([2, 0, 1]) + first_payload)
+        self.assertEqual(pars.Frametime.val, '-- ms')
 
 
 if __name__ == '__main__':

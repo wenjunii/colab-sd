@@ -571,7 +571,7 @@ The `StreamDiffusion_Remote` COMP exposes connection/generation controls on **St
 | **Display Cook** | String (Display) | `-- ms` | Client receiver cook time, including JPEG decode and texture upload; excludes waiting for a timeline frame. |
 | **Video Buffer Wait** | String (Display) | `-- ms` | Last delivered frame's wait for output-window credit before inference/send. High values indicate delivery backpressure. |
 | **Server Frame Processing** | String (Display) | `-- ms` | Input JPEG decode, inference, output conversion, and JPEG encoding; excludes worker queue and network time. |
-| **Frame Round Trip** | String (Display) | `-- ms` | Approximate input-send-to-result time in img2img, including server work and network transport. Not camera-to-screen latency; watchdog retries can affect this estimate. |
+| **Frame Round Trip** | String (Display) | `-- ms` | Time from the start of an img2img upload to receipt of the WebSocket result from that inference call. Includes network transport, queue wait, server processing and encoding. Uses the latest upload as an estimate with older servers. Displays `-- ms` during WebRTC playback. |
 | **GPU VRAM** | String (Display) | `--` | Remote GPU memory usage (e.g. `2.4/15.0GB (16%)`). |
 | **GPU Temp** | String (Display) | `--` | Remote GPU core temperature (e.g. `46°C`). |
 | **LTX → Continuous Generation** | Toggle | `On` | After Generate or Restart, render new clips automatically until paused, disabled or disconnected. |
@@ -625,6 +625,8 @@ To solve this, a custom chunking protocol operates in both directions:
   $$\text{b'FRM:'} \; (4\text{ bytes}) + \text{frame\_id} \; (1\text{ byte}) + \text{chunk\_idx} \; (1\text{ byte}) + \text{total\_chunks} \; (1\text{ byte})$$
 * **Colab $\rightarrow$ TouchDesigner (Output Stream):** JPEG frames at the selected output size are sliced into 2048-byte chunks with a 3-byte header:
   $$\text{frame\_counter} \; (1\text{ byte}) + \text{chunk\_idx} \; (1\text{ byte}) + \text{total\_chunks} \; (1\text{ byte})$$
+
+An updated server advertises img2img upload ID support at connection time. The updated component adds an eight-byte prefix with the upload ID to the image before chunking it. The server echoes that ID in the corresponding WebSocket result, and TouchDesigner removes it before decoding. A newer watchdog upload leaves the earlier result's timing intact. Older components and servers continue to send images with the original layout.
 
 Output JPEG quality adapts without changing the selected dimensions. **Video Quality** selects the transport target: **Fast = 48 KB**, **Balanced = 64 KB (default)**, or **Detail = resolution-based**, up to 144 KB at 1024 × 768. All profiles retain the previous 48 KB target at outputs up to 512 × 512. The encoder remembers a successful quality level to avoid repeatedly encoding a large image at several qualities on every frame, and periodically checks whether quality can increase. Lower budgets trade JPEG detail for throughput; the GPU still generates every selected pixel. If noise or a complex pattern cannot fit the target even at minimum JPEG quality, the stream sends that minimum-quality frame within the binary protocol's hard size limit and logs the excess. It preserves dimensions and continues streaming.
 
