@@ -22,11 +22,17 @@ def info(text):
 def reset():
     # Clear identity first, so close callbacks cannot stop a replacement session.
     connection = parent().fetch('rtc_connection', None)
+    session = parent().fetch('rtc_session', None)
     parent().store('rtc_connection', None)
     parent().store('rtc_session', None)
     parent().store('rtc_video_active', False)
     parent().store('rtc_submitted_at', None)
     parent().store('rtc_decoded', 0)
+    if session:
+        # Inputs sent during negotiation may have gone to the VP8 encoder.
+        callbacks = op('websocket1_callbacks')
+        if callbacks:
+            callbacks.module.reset_uploads()
     rtc = op('webrtc1')
     if rtc and connection:
         rtc.closeConnection(connection)

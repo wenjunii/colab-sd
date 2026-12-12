@@ -40,7 +40,7 @@ Real-time generative AI pipeline bridging **[StreamDiffusion](https://github.com
   * **Input Only:** Preview the input even before connecting to Colab.
 * **Snapshot Recorder:** Saves received frames as PNG in `captures/`, with JSON metadata for current controls, actual dimensions, engine, and telemetry. Received frames have already undergone JPEG compression; converting them to PNG does not recover lost detail. Filenames include microseconds to avoid overwriting rapid captures.
 * **Remote Hardware Telemetry HUD:** Live monitoring of server GPU inference time (ms), GPU VRAM allocation, GPU temperature (°C), network round-trip ping (ms), and effective video FPS.
-* **Adaptive "Ping-Pong" Flow Control:** TouchDesigner sends the next input after receiving an output, with bounded newest-frame queues to reduce stale-frame buildup.
+* **Image-to-image streaming** overlaps camera uploads with inference and return video on WebSocket connections. TouchDesigner uses the existing **Video Buffer** setting to control how many inputs can be in flight.
 * **Zero-Config Cloudflare Tunneling:** Encrypted `wss://` WebSockets over Cloudflare Edge (`trycloudflare.com`). No port forwarding, public IP, or VPN required.
 * **Small TLS Packets:** Bidirectional chunking uses input payloads up to 4096 bytes and output payloads up to 2048 bytes, plus their headers, to avoid the previously observed large-packet errors.
 * **Recovery and Diagnostics:** Invalid controls are rejected before changing model state. Failed resolution changes attempt to restore the previous configuration. `/health` exposes readiness, dimensions, active engine, and the latest configuration error. One active TouchDesigner controller is accepted per server.
@@ -564,7 +564,7 @@ The `StreamDiffusion_Remote` COMP exposes connection/generation controls on **St
 | **GPU Inference** | String (Display) | `-- ms` | SD-Turbo forward pass per frame; Waypoint duration per four-frame model batch. |
 | **Network Probe RTT** | String (Display) | `-- ms` | Ping/pong on a separate authenticated WebSocket every two seconds; avoids the video connection's queue. Includes routing, TLS, and application scheduling; not ICMP ping. |
 | **Stream Control RTT** | String (Display) | `-- ms` | Ping/pong on the video WebSocket, including any queued video traffic. |
-| **Video Buffer (frames)** | Menu | `3 (balanced)` | Maximum unacknowledged output frames: 1, 2, 3, or 6. Lower values reduce backlog; high network RTT can then limit FPS. |
+| **Video Buffer (frames)** | Menu | `3 (balanced)` | Limits unacknowledged WebSocket outputs to 1, 2, 3, or 6 frames. Also sets the normal number of outstanding camera inputs for image-to-image. Choose 1 for a single request at a time or 3 to overlap uploads on a remote connection. |
 | **Video Quality** | Menu | `Balanced` | Compact WebP targets 12 KB/frame; Fast JPEG 48 KB; Balanced JPEG 64 KB; Detail scales with resolution. Fast/Balanced use a 48 KB target at sizes up to 512 × 512. Compact negotiates WebP support and falls back to Fast JPEG when unsupported. All presets preserve generation/output dimensions; byte targets are best effort. |
 | **Video Frame Size** | String (Display) | `-- KB` | Actual encoded JPEG size, before WebSocket/TLS overhead. |
 | **Video Delivery RTT** | String (Display) | `-- ms` | Server frame-send start to the client's display acknowledgement. Includes transport, client scheduling/cook, and the acknowledgement return path. |
@@ -593,14 +593,17 @@ $$\mathbf{e}_{\text{blended}} = (1.0 - \alpha) \cdot \mathbf{e}_A + \alpha \cdot
 * The blended embedding tensor is directly assigned to `stream.prompt_embeds`.
 * Unchanged controls skip embedding work. Blend changes interpolate cached embeddings; changing text or preparing a new strength schedule can still incur encoding work.
 
-### 2. Adaptive "Ping-Pong" Flow Control
-Instead of flooding the network on a blind timer, TouchDesigner employs **reactive token flow control**:
-* TouchDesigner transmits input frame $N$ and sets `can_send = False`.
-* Google Colab receives frame $N$, processes it through StreamDiffusion, and streams back the output frame.
-* TouchDesigner finishes reassembling frame $N$, displays it on the GPU texture, and immediately resets `can_send = True`.
-* On the next frame start, TouchDesigner samples the freshest camera/noise input and transmits frame $N+1$.
-* A $250\text{ ms}$ watchdog timer automatically recovers streaming if a packet is ever dropped on the internet.
-* Uploads are paced by responses and TouchDesigner's timeline, without the old fixed 33ms throttle. The upload branch downsamples on the GPU before texture readback, keeping the output ratio with its longest edge at 256px. The comparison input matches the selected output dimensions.
+### 2. Camera uploads and video delivery
+
+For **SD-Turbo** or **SDXL-Turbo**, load the updated `.toe` or `.tox` and start the updated StreamDiffusion notebook or workstation server. This change requires no new model weights or TensorRT engines.
+
+1. On **Streaming**, set **Video Transport** to **WebSocket images (JPEG / WebP)**.
+2. On **StreamDiffusion**, set **Generation Mode** to **Image / Noise to Image** and **Video Buffer** to **3 (balanced)**.
+3. Compare **Effective FPS** and **Frame Round Trip** at the same resolution. If the feed falls behind your movements, try 2 or 1. On a high-RTT connection with spare bandwidth, try 6 and check that the extra traffic doesn't increase delay.
+
+* TouchDesigner starts with one camera input at a time until it receives both a matching result and server processing statistics. It then spaces captures using the smoothed round trip, buffer size, processing time and FPS cap. Additional inputs can travel while earlier results are returning. Each capture uses the current input.
+* The upload branch downsamples on the GPU before texture readback, keeping the output ratio with its longest edge at 256px. The comparison input matches the selected output dimensions.
+* WebRTC and older servers keep the previous response-driven upload timing. Text-to-image, Waypoint, Krea and LTX do not use the camera upload window.
 * The server keeps only the newest waiting camera frame during inference, FPS pacing or a full output buffer. A resolution reload clears queued camera input. If another Waypoint seed arrives while delivery is blocked, the newest waiting seed is used. Rapid control updates merge into the latest values while the model worker is busy.
 * All model operations share one worker to prevent concurrent mutation of the shared pipelines. JPEG processing and cached GPU telemetry run off the WebSocket event loop; telemetry sampling does not pause frame generation.
 * The server applies the configured FPS ceiling to every generation mode. Set `MAX_FPS` in the StreamDiffusion Colab notebook or `--max-fps` on a workstation. StreamDiffusion defaults to 60 FPS in both text-to-image and image-to-image. The range is 1–120 FPS. Inference and delivery can run slower than the ceiling.
@@ -626,7 +629,7 @@ To solve this, a custom chunking protocol operates in both directions:
 * **Colab $\rightarrow$ TouchDesigner (Output Stream):** JPEG frames at the selected output size are sliced into 2048-byte chunks with a 3-byte header:
   $$\text{frame\_counter} \; (1\text{ byte}) + \text{chunk\_idx} \; (1\text{ byte}) + \text{total\_chunks} \; (1\text{ byte})$$
 
-An updated server advertises img2img upload ID support at connection time. The updated component adds an eight-byte prefix with the upload ID to the image before chunking it. The server echoes that ID in the corresponding WebSocket result, and TouchDesigner removes it before decoding. A newer watchdog upload leaves the earlier result's timing intact. Older components and servers continue to send images with the original layout.
+The server advertises `upload_id_echo`, `frame_ack` and `max_stream_fps` at connection time. An ID-aware component adds an eight-byte prefix to each img2img upload before chunking it. The server echoes that ID in the corresponding WebSocket result, and TouchDesigner removes it before decoding. Because the server processes images in order, a matching reply also frees slots for older inputs the server skipped. Uploads overlap only when both sides support all three fields. Peers without upload ID support continue to use the original image layout.
 
 Output JPEG quality adapts without changing the selected dimensions. **Video Quality** selects the transport target: **Fast = 48 KB**, **Balanced = 64 KB (default)**, or **Detail = resolution-based**, up to 144 KB at 1024 × 768. All profiles retain the previous 48 KB target at outputs up to 512 × 512. The encoder remembers a successful quality level to avoid repeatedly encoding a large image at several qualities on every frame, and periodically checks whether quality can increase. Lower budgets trade JPEG detail for throughput; the GPU still generates every selected pixel. If noise or a complex pattern cannot fit the target even at minimum JPEG quality, the stream sends that minimum-quality frame within the binary protocol's hard size limit and logs the excess. It preserves dimensions and continues streaming.
 
@@ -650,12 +653,25 @@ If the WebSocket video buffer stays full for 10 seconds while the server is wait
 * **Measuring Improvements:** Compare Effective FPS, Server Frame Processing, Frame Round Trip, Network Probe RTT, and Stream Control RTT at the same output size and GPU type. Start at 384 or 512, then try 256 for speed. These measurements do not establish camera-to-screen latency.
 * **Connection Status:** Uploads pause until the socket is connected and the server confirms the requested mode and output size. The FPS readout falls to zero if no frames arrive. HTTP(S) tunnel addresses pasted into the URL control normalize to WS(S) and receive `/ws/stream` when no path was supplied.
 * **Matching Versions:** Update the Colab notebook and TouchDesigner component together. A mismatched handshake displays a version message instead of leaving uploads silently paused.
-* **Recovery:** The 250ms upload watchdog can retry an input after a missing response. Incomplete input frames expire after one second and have a 512KB reassembly limit. If configuration recovery also fails, readiness becomes false and a failure status is shown. Internal exception details stay in the Colab logs. Use Submit Prompts to retry, choose a smaller size, or restart the Colab launch cell.
+* **Camera recovery** sends a fresh input if the first reply or a full window stalls. It waits at least one second and allows twice the measured round trip and twice the server frame interval. WebRTC and older servers keep the 250 ms retry. Incomplete camera uploads expire after one second and have a 512 KB reassembly limit. If configuration recovery fails, check the server logs, use Submit Prompts to retry, choose a smaller size, or restart the server.
 * **Audio Reactivity:** Wire a CHOP into `in_audio` or specify its path, such as `/project1/audio_analysis`. Threshold crossings trigger seeds with hysteresis and a cooldown, so sustained loud audio does not repeatedly randomize them. Text mode reacts through seeds; denoise modulation is sent only for img2img.
 
 ---
 
 ## Development checks
+
+### Camera upload comparison
+
+Two local CPU simulations compared the earlier TouchDesigner callbacks (`8559e43`) with overlapping uploads at 1024 × 768, **Video Buffer 3**, and 220 ms of simulated network round trip. Both used a simulated 60 Hz client and excluded the first two seconds. Frame Round Trip measures the time from each upload to its matching result.
+
+| Test | Displayed FPS, before → after | Median Frame Round Trip, before → after |
+| --- | --- | --- |
+| 30 seconds with a fixed 100 ms server processing time | 6.0 → 9.0 | 320 → 320 ms |
+| 10 seconds with real JPEG processing and a simulated 100 ms inference step | 5.4 → 5.7 | 360 → 398 ms |
+
+The JPEG run included local scheduling delays. Median server processing time increased from 140 to 164 ms. Higher throughput can come with more delay. Check both readings on your own connection. These simulations did not run a GPU model, Colab or a live TouchDesigner session.
+
+### Test environment and GPU checks
 
 In an isolated Python 3.11 environment, install `requirements-test.txt` with the PyTorch CPU wheel index shown below, then run `python -m unittest discover -s tests -v`. The model stand-ins need no GPU or downloaded weights. The requirements select Torch 2.13.0, Transformers 5.10.1, a compatible Hugging Face Hub 1.x, FastAPI 0.162.0, and patched Pillow/filelock/setuptools versions. Python 3.11 is required by the patched Pillow and filelock releases; recreate older development environments. These checks cover streaming, controls, recovery, frame limits, TouchDesigner callbacks, native build failure handling, notebook consistency, launcher ownership, sync failures, and dependency audit coverage. Live Colab performance and image quality still require a GPU integration run.
 
@@ -663,7 +679,7 @@ GPU integration verified on 2026-10-31 at 512 × 512 with an A100, Python 3.13.1
 
 Windows workstation GPU integration verified on 2026-11-02 with an RTX 3080 Ti Laptop GPU (16 GB), NVIDIA driver 617.42, Python 3.11, Torch 2.13.0+cu130, and TorchVision 0.28.0+cu130. Real launcher checks passed over both direct loopback WebSockets and a public TLS Cloudflare tunnel, including incorrect-token rejection, authenticated text/image generation, prompt blending, denoise strengths 0.2/0.9, and resizing from 512 × 512 to 384 × 384. JPEG dimensions and spatial image variation were checked after buffer warmup. Linux GPU inference needs separate hardware validation. These checks do not establish end-to-end TouchDesigner FPS or test a second physical LAN client.
 
-Full-weight TensorRT archive reuse verified on 2026-11-03 on the same Windows RTX GPU with Python 3.11.9, Torch 2.11.0+cu130, Torch-TensorRT 2.11.0+cu130, and TensorRT 10.15.1.29. At 384 × 384, both modes passed native numerical comparison and generated non-flat JPEGs across strength/mode changes. A fresh process with the compiler disabled loaded both saved archives successfully: initial build/startup took 319 seconds, versus 55 seconds for reuse on local disk. These are hardware test measurements, not Colab/Drive startup guarantees. Mounted Drive transfer and reuse across separate Colab VMs still need a live Colab check. The CPU suite now includes 134 checks for bounded frame credits, independent probes, startup profiles, locked resize, archive rejection, slow frame assembly, video compression, display acknowledgements, and Waypoint cold-start tuning policy.
+Full-weight TensorRT archive reuse verified on 2026-11-03 on the same Windows RTX GPU with Python 3.11.9, Torch 2.11.0+cu130, Torch-TensorRT 2.11.0+cu130, and TensorRT 10.15.1.29. At 384 × 384, both modes passed native numerical comparison and generated non-flat JPEGs across strength/mode changes. A fresh process with the compiler disabled loaded both saved archives successfully: initial build/startup took 319 seconds, versus 55 seconds for reuse on local disk. These are hardware test measurements, not Colab/Drive startup guarantees. Mounted Drive transfer and reuse across separate Colab VMs still need a live Colab check.
 
 Full-resolution video delivery verified on 2026-11-03 at 1024 × 768 on the Windows RTX GPU using native FP16 / Torch 2.11.0+cu130. Both modes and all three JPEG quality profiles passed authenticated loopback and public Cloudflare checks, including JPEG dimensions, spatial variation, live compression changes, and delivery telemetry. Text frame samples were about 126 KB in Detail, 53 KB in Balanced, and 31 KB in Fast. These are sample payload measurements, not guaranteed sizes or FPS on another connection; lower JPEG quality preserves dimensions but can soften image detail. This transport test does not establish TouchDesigner display performance or the user's A100/Colab route.
 
@@ -680,7 +696,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-`python generate_notebook.py --check` detects a stale notebook. GitHub Actions runs `pip check`, the CPU suite, this source consistency check, and `python audit_dependencies.py` on pushes and pull requests. The audit checks all installed packages with `pip-audit`, maps the official Torch `+cpu` build to its base PyPI release for vulnerability lookup, and fails on skipped packages. Native TouchDesigner archive builds are verified locally on Windows.
+`python generate_notebook.py --check` detects a stale notebook. On pull requests that change code and on manual workflow runs, GitHub Actions runs `pip check`, the CPU suite, the notebook check and `python audit_dependencies.py`. Direct pushes do not trigger Project checks. The audit checks all installed packages with `pip-audit`, maps the official Torch `+cpu` build to its base PyPI release for vulnerability lookup, and fails on skipped packages. Native TouchDesigner archive builds are verified locally on Windows.
 
 The CPU test dependencies are separate from the Colab GPU environment. `colab_setup.py` still pins the legacy StreamDiffusion-compatible Diffusers 0.24.0, Transformers 4.39.3, Hugging Face Hub 0.25.2, and Accelerate 0.30.1 stack. Those legacy versions include known security vulnerabilities; updating the test requirements does not remediate the GPU runtime. Use the fixed SD-Turbo/TinyVAE model sources in this project and avoid untrusted model repositories, checkpoint files, or remote model code. Migrating the GPU stack needs a separate compatibility and image-generation check in both PyTorch and TensorRT modes. See [SECURITY.md](SECURITY.md) for the dependency scope and remaining work.
 

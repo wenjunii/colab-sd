@@ -130,6 +130,16 @@ last_error = None
 current_chunk_count = 0
 frame_started = 0.0
 
+def reset_uploads():
+    parent().store('upload_send_times', {})
+    parent().store('upload_rtt', 0.0)
+    parent().store('upload_processing', 0.0)
+    parent().store('last_send_time', 0.0)
+    parent().store('can_send', True)
+    readout = getattr(parent().par, 'Frametime', None)
+    if readout is not None:
+        readout.val = '-- ms'
+
 def onConnect(dat):
     global last_fps_time, fps_frame_count, last_error
     # Native WebSocket DATs can deliver welcome before invoking onConnect.
@@ -141,12 +151,11 @@ def onConnect(dat):
         p_status = getattr(parent().par, 'Status', None)
         if p_status is not None:
             p_status.val = 'Connected (Waiting for server)'
-        parent().store('can_send', True)
+        reset_uploads()
         parent().store('server_ready', False)
         parent().store('handshake_complete', False)
         parent().store('frame_ack_supported', False)
         parent().store('pending_frame_acks', [])
-        parent().store('last_send_time', 0.0)
         parent().store('last_ping_time', 0.0)
     parent().store('connected', True)
     parent().store('last_frame_receive', time.perf_counter())
@@ -169,7 +178,8 @@ def onDisconnect(dat):
     parent().store('frame_ack_supported', False)
     parent().store('pending_frame_acks', [])
     parent().store('upload_id_echo', False)
-    parent().store('upload_send_times', {})
+    parent().store('upload_min_period', 0.0)
+    reset_uploads()
     parent().store('display_pending', False)
     probe = op('latency_ws')
     if probe:
@@ -193,14 +203,13 @@ def onDisconnect(dat):
     p_temp = getattr(parent().par, 'Gputemp', None)
     if p_temp is not None:
         p_temp.val = '--'
-    for name in ['Frametime', 'Servertime', 'Deliverytime', 'Cooktime', 'Streamwait']:
+    for name in ['Servertime', 'Deliverytime', 'Cooktime', 'Streamwait']:
         par = getattr(parent().par, name, None)
         if par is not None:
             par.val = '-- ms'
     p_size = getattr(parent().par, 'Framesize', None)
     if p_size is not None:
         p_size.val = '-- KB'
-    parent().store('can_send', True)
     print('[StreamDiffusion] WebSocket Disconnected.')
     global current_frame_id, frame_chunks
     current_frame_id = -1
@@ -310,7 +319,11 @@ def onReceiveText(dat, rowIndex, message):
             parent().store('handshake_complete', True)
             parent().store('frame_ack_supported', bool(data.get('frame_ack', False)))
             parent().store('upload_id_echo', data.get('upload_id_echo') is True)
-            parent().store('upload_send_times', {})
+            fps = data.get('max_stream_fps')
+            paced = (data.get('upload_id_echo') is True and data.get('frame_ack') is True
+                     and type(fps) in (float, int) and 1 <= fps <= 120)
+            parent().store('upload_min_period', 1.0 / fps if paced else 0.0)
+            reset_uploads()
             parent().store('video_transports', data.get('video_transports', ['websocket']))
             parent().store('video_quality_profiles', data.get('video_quality_profiles', ['fast', 'balanced', 'detail']))
             parent().store('image_codecs', data.get('image_codecs', ['jpeg']))
@@ -393,6 +406,9 @@ def onReceiveText(dat, rowIndex, message):
             p_server = getattr(parent().par, 'Servertime', None)
             if p_server is not None:
                 p_server.val = f"{data['process_ms']:.1f} ms"
+            if (data.get('mode') == 'img2img' and data.get('video_transport') == 'websocket'
+                    and 0 < data['process_ms'] <= 60000):
+                parent().store('upload_processing', data['process_ms'] / 1000.0)
         for field, name, scale, unit in (
                 ('frame_bytes', 'Framesize', 1000.0, 'KB'),
                 ('delivery_ms', 'Deliverytime', 1.0, 'ms'),
@@ -414,6 +430,30 @@ def onReceiveText(dat, rowIndex, message):
                 p_temp.val = data['temp']
     except Exception:
         pass
+
+def complete_upload(upload_id, now):
+    mode = getattr(parent().par, 'Mode', None)
+    if mode is None or mode.eval() != 'img2img' or parent().fetch('rtc_video_active', False):
+        return None
+    if not parent().fetch('upload_id_echo', False):
+        return parent().fetch('last_send_time', 0.0) or None
+
+    pending = parent().fetch('upload_send_times', {})
+    sent_at = pending.get(upload_id)
+    if sent_at is None:
+        return None
+    # The server processes inputs serially and replaces its waiting image.
+    # A newer result retires skipped uploads too. Send order survives ID wrap.
+    for key in list(pending):
+        del pending[key]
+        if key == upload_id:
+            break
+    parent().store('upload_send_times', pending)
+    sample = now - sent_at
+    if sample > 0:
+        previous = parent().fetch('upload_rtt', 0.0)
+        parent().store('upload_rtt', 0.75 * previous + 0.25 * sample if previous else sample)
+    return sent_at
 
 def onReceiveBinary(dat, contents):
     global current_frame_id, frame_chunks, total_received, last_frame_bytes
@@ -462,21 +502,15 @@ def onReceiveBinary(dat, contents):
         if parent().fetch('server_backend', '') == 'waypoint':
             parent().store('world_phase', 'streaming')
         
-        # Adaptive Flow Control: unlock sending immediately upon frame receipt
-        parent().store('can_send', True)
         total_received += 1
         fps_frame_count += 1
         
         now = time.perf_counter()
+        sent_at = complete_upload(upload_id, now)
+        if sent_at is not None or not parent().fetch('upload_min_period', 0.0):
+            parent().store('can_send', True)
         p_frame = getattr(parent().par, 'Frametime', None)
         if p_frame is not None:
-            sent_at = None
-            mode = getattr(parent().par, 'Mode', None)
-            if mode is not None and mode.eval() == 'img2img' and not parent().fetch('rtc_video_active', False):
-                if parent().fetch('upload_id_echo', False):
-                    sent_at = parent().fetch('upload_send_times', {}).pop(upload_id, None)
-                else:
-                    sent_at = parent().fetch('last_send_time', 0.0) or None
             p_frame.val = (f"{(now - sent_at) * 1000:.1f} ms"
                            if sent_at is not None and sent_at <= now else '-- ms')
             
@@ -533,6 +567,7 @@ def send_client_options():
             if readout is not None and options['video_transport'] == 'websocket':
                 readout.val = 'WebSocket video'
         ws.sendText(json.dumps(options))
+        parent().store('upload_window', window)
 
 def output_size():
     p_resolution = getattr(parent().par, 'Resolution', None)
@@ -569,6 +604,7 @@ def send_control(force=False, strength_override=None, world_reset=False, world_r
     if configuration != parent().fetch('requested_configuration', None):
         parent().store('server_ready', False)
         parent().store('requested_configuration', configuration)
+        reset_uploads()
     
     msg = {
         'type': 'control',
@@ -757,6 +793,32 @@ def handle_audio_reactivity(now):
     except Exception as e:
         pass
 
+def upload_due(now):
+    last_send = parent().fetch('last_send_time', 0.0)
+    elapsed = now - last_send
+    period = parent().fetch('upload_min_period', 0.0)
+    if not period or parent().fetch('rtc_session', None) or parent().fetch('rtc_video_active', False):
+        return parent().fetch('can_send', True) or elapsed >= 0.25
+
+    # Account for floating-point rounding at exact timeline boundaries.
+    if last_send and elapsed + 1e-6 < period:
+        return False
+    pending = parent().fetch('upload_send_times', {})
+    if not pending:
+        return True
+
+    window = parent().fetch('upload_window', 1)
+    rtt = parent().fetch('upload_rtt', 0.0)
+    processing = parent().fetch('upload_processing', 0.0)
+    if not rtt or not processing or len(pending) >= window:
+        # Warm up one input at a time until we know the model's speed.
+        # Probe a stalled window without losing timestamps for late results.
+        return elapsed >= max(1.0, 2 * rtt, 2 * period, 2 * processing)
+    # A matched result can release a slot before the estimated deadline.
+    # Keep spacing captures by at least one server processing interval.
+    return elapsed + 1e-6 >= processing and (
+        parent().fetch('can_send', False) or elapsed >= rtt / window)
+
 def onFrameStart(frame):
     global frame_count, frame_id_seq
     now = time.perf_counter()
@@ -846,13 +908,7 @@ def onFrameStart(frame):
     if not parent().fetch('connected', False) or not parent().fetch('server_ready', False):
         return
 
-    # Adaptive Flow Control:
-    # Only send when server is ready (replied to previous frame)
-    # or after 250ms watchdog timeout to recover from any dropped packet
-    can_send = parent().fetch('can_send', True)
-    last_send_time = parent().fetch('last_send_time', 0.0)
-    
-    if not can_send and (now - last_send_time < 0.25):
+    if not upload_due(now):
         return
 
     # Fit on the GPU before downloading the texture, reducing readback by 4x
@@ -879,13 +935,10 @@ def onFrameStart(frame):
             if ret:
                 data = buf.tobytes()
                 frame_id_seq = (frame_id_seq + 1) % (1 << (8 * UPLOAD_ID_BYTES))
-                if parent().fetch('upload_id_echo', False) and not parent().fetch('rtc_video_active', False):
+                tagged = parent().fetch('upload_id_echo', False) and not parent().fetch('rtc_video_active', False)
+                if tagged:
                     data = UPLOAD_ID_PREFIX + frame_id_seq.to_bytes(UPLOAD_ID_BYTES, 'big') + data
-                    upload_times = parent().fetch('upload_send_times', {})
-                    upload_times[frame_id_seq] = time.perf_counter()
-                    if len(upload_times) > 512:
-                        del upload_times[next(iter(upload_times))]
-                    parent().store('upload_send_times', upload_times)
+                    sent_at = time.perf_counter()
                 
                 # Chunk into <= 4096 byte slices to strictly stay under OpenSSL TLS record limit (16KB)
                 CHUNK_SIZE = 4096
@@ -899,7 +952,13 @@ def onFrameStart(frame):
                     header = b'FRM:' + bytes([frame_id_seq % 256, chunk_idx, total_chunks])
                     ws.sendBinary(header + chunk)
                 
-                # Mark as waiting for server reply
+                # A partial send has no result and must not consume a slot.
+                if tagged:
+                    upload_times = parent().fetch('upload_send_times', {})
+                    upload_times[frame_id_seq] = sent_at
+                    if len(upload_times) > 512:
+                        del upload_times[next(iter(upload_times))]
+                    parent().store('upload_send_times', upload_times)
                 parent().store('can_send', False)
                 parent().store('last_send_time', now)
                 frame_count += 1

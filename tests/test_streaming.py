@@ -290,7 +290,7 @@ class WebSocketChecks(unittest.IsolatedAsyncioTestCase):
             return {'bytes': b'FRM:' + bytes([upload_id % 256, 0, 1]) + tag + image}
 
         with patch.multiple(server, pipeline_ready=True, current_mode='img2img', active_client=None,
-                            access_token=''), \
+                            access_token='', max_stream_fps=12.5), \
                 patch.object(server, 'process_frame', return_value=(encoded, 10, 12)) as process, \
                 patch.object(server, 'get_gpu_telemetry', return_value=('--', '--')):
             task = asyncio.create_task(server.websocket_stream_endpoint(ws))
@@ -298,6 +298,7 @@ class WebSocketChecks(unittest.IsolatedAsyncioTestCase):
                 await ws.incoming.put(upload(256, b'first'))
                 await until(lambda: len(ws.binary) == 2)
                 self.assertTrue(ws.text[0]['upload_id_echo'])
+                self.assertEqual(ws.text[0]['max_stream_fps'], 12.5)
                 first_id = ws.binary[0][0]
                 await ws.incoming.put(upload(257, b'old'))
                 await ws.incoming.put(upload(258, b'latest'))
@@ -520,37 +521,181 @@ class TouchDesignerChecks(unittest.TestCase):
         self.assertGreaterEqual(float(pars.Streamrtt.val.split()[0]), 20)
         self.assertEqual(pars.Ping.val, '')
 
-    def test_frame_round_trip_matches_the_upload_before_a_watchdog_retry(self):
-        storage = {'connected': True, 'server_ready': True, 'upload_id_echo': True}
-        pars = SimpleNamespace(Mode=Par('img2img'), Audiorx=Par(False), Frametime=Par('-- ms'))
-        component = SimpleNamespace(par=pars, fetch=lambda key, default=None: storage.get(key, default),
-                                    store=lambda key, value: storage.__setitem__(key, value))
-        chunks = []
-        ws = SimpleNamespace(par=SimpleNamespace(active=Par(True)), sendText=Mock(), sendBinary=chunks.append)
-        cam = SimpleNamespace(cook=Mock(), numpyArray=lambda: np.zeros((8, 16, 4), dtype=np.float32))
-        ops = {'fit_send': cam, 'websocket1': ws}
-        api = {'parent': lambda: component, 'op': ops.get}
-        runner, callbacks = api.copy(), api.copy()
-        exec(builder.EXEC_SEND_FRAME_CODE, runner)
-        exec(builder.WEBSOCKET_CODE, callbacks)
-        clock = [10.0]
-        runner['time'] = callbacks['time'] = SimpleNamespace(perf_counter=lambda: clock[0])
-        runner['frame_id_seq'] = 255
-        with patch('builtins.print'):
-            runner['onFrameStart'](1)
-            clock[0] = 10.5
-            runner['onFrameStart'](2)
 
-        self.assertEqual(len(chunks), 2)
-        self.assertEqual([chunk[4] for chunk in chunks], [0, 1])
-        first_payload = chunks[0][7:]
-        clock[0] = 10.55
-        callbacks['onReceiveBinary'](ws, bytes([1, 0, 1]) + first_payload)
-        self.assertEqual(pars.Frametime.val, '550.0 ms')
-        self.assertEqual(storage['last_frame_bytes'], first_payload[server.UPLOAD_ID_HEADER_SIZE:])
-        self.assertEqual(storage['upload_send_times'], {257: 10.5})
-        callbacks['onReceiveBinary'](ws, bytes([2, 0, 1]) + first_payload)
-        self.assertEqual(pars.Frametime.val, '-- ms')
+class CameraPacingChecks(unittest.TestCase):
+    """Drive both embedded DATs with real JPEG chunks and a deterministic clock."""
+
+    def setUp(self):
+        self.enterContext(patch('builtins.print'))
+        self.state = {}
+        self.par = SimpleNamespace(Mode=Par('img2img'), Resolution=Par('512'), Framewindow=Par('3'),
+                                   Audiorx=Par(False), Frametime=Par('-- ms'))
+        component = SimpleNamespace(par=self.par, fetch=self.state.get, store=self.state.__setitem__)
+        self.chunks = []
+        self.ws = SimpleNamespace(par=SimpleNamespace(active=Par(True)), sendText=Mock(),
+                                  sendBinary=self.chunks.append)
+        self.cam = SimpleNamespace(cook=Mock(), numpyArray=lambda: np.zeros((8, 16, 4), np.float32))
+        nodes = {'fit_send': self.cam, 'websocket1': self.ws}
+        self.callbacks = {'parent': lambda: component, 'op': nodes.get}
+        self.runner = self.callbacks.copy()
+        self.now = 10.0
+        exec(builder.EXEC_SEND_FRAME_CODE, self.runner)
+        exec(builder.WEBSOCKET_CODE, self.callbacks)
+        self.runner['time'] = self.callbacks['time'] = SimpleNamespace(perf_counter=lambda: self.now)
+        nodes['websocket1_callbacks'] = SimpleNamespace(module=SimpleNamespace(**self.callbacks))
+
+    def message(self, kind, **data):
+        self.callbacks['onReceiveText'](self.ws, 0, json.dumps(dict(type=kind, **data)))
+
+    def connect(self, **options):
+        config = dict(mode='img2img', width=512, height=512)
+        capabilities = dict(protocol=1, frame_ack=True, upload_id_echo=True, max_stream_fps=60)
+        capabilities.update(options)
+        self.message('welcome', **config, **capabilities)
+        self.message('configured', **config)
+        self.assertTrue(self.state['server_ready'])
+
+    def tick(self, now):
+        self.now = now
+        self.runner['onFrameStart'](1)
+
+    def reply(self, index, now):
+        self.now = now
+        self.callbacks['onReceiveBinary'](self.ws, bytes([index, 0, 1]) + self.chunks[index][7:])
+
+    def test_frame_round_trip_matches_the_upload_before_a_legacy_watchdog_retry(self):
+        self.connect(max_stream_fps=None)
+        self.runner['frame_id_seq'] = 255
+        self.tick(10.0)
+        self.tick(10.5)
+        self.assertEqual([chunk[4] for chunk in self.chunks], [0, 1])
+        self.reply(0, 10.55)
+        self.assertEqual(self.par.Frametime.val, '550.0 ms')
+        self.assertEqual(self.state['last_frame_bytes'], self.chunks[0][7 + server.UPLOAD_ID_HEADER_SIZE:])
+        self.assertEqual(self.state['upload_send_times'], {257: 10.5})
+        self.reply(0, 10.6)
+        self.assertEqual(self.par.Frametime.val, '-- ms')
+
+    def test_pacing_requires_ids_display_acknowledgements_and_a_valid_cap(self):
+        for options in ({'frame_ack': False}, {'upload_id_echo': False}, {'max_stream_fps': True},
+                        {'max_stream_fps': 0}, {'max_stream_fps': 121}, {'max_stream_fps': '60'}):
+            with self.subTest(options=options):
+                self.connect(**options)
+                self.assertEqual(self.state['upload_min_period'], 0)
+
+    def test_staggered_uploads_and_skipped_inputs_across_id_wrap(self):
+        self.connect()
+        self.runner['frame_id_seq'] = (1 << 32) - 3
+        self.tick(10.0)
+        self.tick(10.26)
+        self.assertEqual(len(self.chunks), 1)
+        self.reply(0, 10.3)
+        self.message('stats', mode='img2img', video_transport='websocket', process_ms=50)
+        for now in (10.31, 10.36, 10.42, 10.53, 10.9):
+            self.tick(now)
+        self.assertEqual(self.cam.cook.call_count, 4)
+        self.assertEqual(list(self.state['upload_send_times']), [(1 << 32) - 1, 0, 1])
+        self.reply(2, 10.92)  # The server replaced the previous waiting input.
+        self.assertEqual(self.par.Frametime.val, '500.0 ms')
+        self.assertAlmostEqual(self.state['upload_rtt'], 0.35)
+        self.reply(1, 10.93)  # Stale data must not free a newer upload.
+        self.assertEqual(self.state['upload_send_times'], {1: 10.53})
+        self.tick(10.94)
+        self.assertEqual(len(self.chunks), 5)
+
+    def test_waits_for_model_timing_then_uses_early_reply_to_refill_window(self):
+        self.connect()
+        self.tick(10.0)
+        self.reply(0, 10.6)
+        self.tick(10.61)
+        self.tick(10.85)
+        self.assertEqual(len(self.chunks), 2)
+        self.message('stats', mode='img2img', video_transport='websocket', process_ms=100)
+        self.tick(10.86)
+        self.tick(11.07)
+        self.assertEqual(len(self.chunks), 4)
+        self.reply(1, 11.15)
+        self.tick(11.16)
+        self.assertEqual(len(self.chunks), 4)
+        self.tick(11.17)
+        self.assertEqual(len(self.chunks), 5)
+
+    def test_server_cap_processing_time_and_live_window_limit_captures(self):
+        self.connect(max_stream_fps=5)
+        self.tick(10.0)
+        self.reply(0, 10.08)
+        self.message('stats', mode='img2img', video_transport='websocket', process_ms=50)
+        self.tick(10.09)
+        self.tick(10.21)
+        self.tick(10.36)
+        self.assertEqual(len(self.chunks), 2)
+        self.message('stats', mode='img2img', video_transport='websocket', process_ms=300)
+        self.tick(10.45)
+        self.tick(10.52)
+        self.assertEqual(len(self.chunks), 3)
+        self.par.Framewindow.val = '1'
+        self.state['client_options_pending'] = True
+        self.reply(1, 10.55)
+        self.tick(10.88)
+        self.assertEqual(len(self.chunks), 3)
+        self.reply(2, 10.9)
+        self.tick(10.91)
+        self.assertEqual(len(self.chunks), 4)
+
+    def test_recovery_probe_and_configuration_change_do_not_strand_uploads(self):
+        self.connect()
+        self.tick(10.0)
+        self.tick(10.99)
+        self.tick(11.01)
+        self.tick(11.3)
+        self.assertEqual(len(self.chunks), 2)
+        self.reply(1, 11.32)
+        self.assertFalse(self.state['upload_send_times'])
+        self.tick(11.33)
+        self.par.Resolution.val = '1024x768'
+        self.state['control_pending'] = True
+        self.tick(11.34)
+        self.assertFalse(self.state['upload_send_times'])
+        self.assertFalse(self.state['server_ready'])
+        self.reply(2, 11.36)
+        self.assertEqual(self.state['upload_rtt'], 0)
+        self.message('configured', mode='img2img', width=1024, height=768)
+        self.tick(11.37)
+        self.assertEqual(len(self.chunks), 4)
+        self.callbacks['onDisconnect'](self.ws)
+        self.assertFalse(self.state['upload_send_times'])
+        self.assertEqual(self.state['upload_min_period'], 0)
+
+    def test_webrtc_retains_reply_pacing_and_fallback_starts_fresh(self):
+        self.connect()
+        self.tick(10.0)
+        self.reply(0, 10.3)
+        self.message('stats', mode='img2img', video_transport='websocket', process_ms=50)
+        self.state['rtc_session'] = 'negotiating'
+        self.tick(10.31)
+        self.tick(10.46)
+        self.state['rtc_video_active'] = True
+        self.tick(10.57)
+        self.assertEqual(len(self.chunks), 3)
+        self.assertTrue(self.chunks[2][7:].startswith(b'\xff\xd8'))
+        rtc = {'parent': self.callbacks['parent'], 'op': self.callbacks['op']}
+        exec(builder.WEBRTC_CODE, rtc)
+        rtc['reset']()
+        self.assertFalse(self.state['upload_send_times'])
+        self.tick(10.58)
+        self.assertEqual(len(self.chunks), 4)
+        self.assertTrue(self.chunks[3][7:].startswith(server.UPLOAD_ID_PREFIX))
+
+    def test_failed_chunk_send_leaves_the_slot_available(self):
+        self.connect()
+        self.cam.numpyArray = lambda: np.random.default_rng(1).random((192, 256, 4), dtype=np.float32)
+        self.ws.sendBinary = Mock(side_effect=[None, OSError('closed')])
+        self.tick(10.0)
+        self.assertEqual(self.ws.sendBinary.call_count, 2)
+        self.assertFalse(self.state['upload_send_times'])
+        self.ws.sendBinary = self.chunks.append
+        self.tick(10.01)
+        self.assertEqual(len(self.state['upload_send_times']), 1)
 
 
 if __name__ == '__main__':

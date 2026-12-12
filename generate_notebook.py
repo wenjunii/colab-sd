@@ -80,10 +80,15 @@ Keep the cache private; full-weight engine archives use several GB per resolutio
 
 Supports text/image generation, prompt blending, audio controls, telemetry, snapshots,
 and 16 output presets up to 1024 x 768 (or 768 x 1024 portrait). Default: 512 x 512.
-`MAX_FPS` caps both text-to-image and image-to-image. The server keeps the newest
-camera frame waiting for inference while delivery is paced.
-With the updated TouchDesigner component, **Frame Round Trip** matches an img2img
-upload to its WebSocket result, even when a watchdog retry sent a later upload.
+`MAX_FPS` caps both text-to-image and image-to-image. The server keeps only the
+newest camera frame waiting for inference.
+
+For camera input, load the matching TouchDesigner component. Select **Image / Noise
+to Image** on the StreamDiffusion page and **WebSocket images (JPEG / WebP)** on
+the Streaming page. Start with **Video Buffer → 3** to overlap uploads with returning
+video. Compare **Effective FPS** and **Frame Round Trip**. Try **1** for one request
+at a time if motion lags. WebRTC keeps its existing capture timing.
+
 Select `DIFFUSION_MODEL` in Step 4. SD-Turbo remains the default. SDXL-Turbo uses two
 text encoders, pooled text/size conditioning and its matching TinyVAE; it is heavier.
 Its adapter uses the same StreamDiffusion batching and both generation modes. SDXL
