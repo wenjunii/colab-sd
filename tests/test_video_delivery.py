@@ -200,13 +200,14 @@ class VideoClientChecks(unittest.TestCase):
     def test_quality_and_buffer_settings_are_sent_without_generation_controls(self):
         storage = {'frame_ack_supported': True}
         pars = SimpleNamespace(Framewindow=Par('6'), Videoquality=Par('fast'))
-        component = SimpleNamespace(par=pars, fetch=lambda key, default=None: storage.get(key, default))
+        component = SimpleNamespace(par=pars, fetch=storage.get, store=storage.__setitem__)
         ws = SimpleNamespace(sendText=Mock())
         namespace = {'parent': lambda: component, 'op': lambda name: ws}
         exec(builder.WEBSOCKET_CODE, namespace)
         namespace['send_client_options']()
         self.assertEqual(json.loads(ws.sendText.call_args.args[0]),
                          {'type': 'client_options', 'frame_ack': True, 'frame_window': 6, 'video_quality': 'fast'})
+        self.assertEqual(storage['upload_window'], 6)
 
     def test_delivery_readouts_show_frame_size_rtt_and_client_cook_cost(self):
         pars = SimpleNamespace(Framesize=Par(''), Deliverytime=Par(''), Cooktime=Par(''), Streamwait=Par(''))

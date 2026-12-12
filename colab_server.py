@@ -1143,6 +1143,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
             "vram": vram, "temp": temp,
             'resolution_locked': resolution_locked(), 'latency_probe': True, 'frame_ack': True,
             'upload_id_echo': not (is_world_backend or is_krea_backend or is_ltx_backend),
+            'max_stream_fps': max_stream_fps,
             'video_quality_profiles': list(VIDEO_QUALITY_LIMITS),
             'image_codecs': ['jpeg', 'webp'] if pillow_features.check('webp') else ['jpeg'],
             'video_transports': ['websocket', 'webrtc'] if webrtc_available() else ['websocket'],
@@ -1259,7 +1260,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                         logger.info('Waypoint seed upload received: %d bytes', len(frame_bytes))
                         await send_json({'type': 'world_progress', 'world_phase': 'seeding',
                                          'world_status': 'World seed received; preparing seed and kernels'})
-                    # Only one pending input: replace stale watchdog/recovery frames.
+                    # Keep the newest upload even when several inputs are in flight.
                     # Receiving continues while the worker is busy with inference.
                     pending_frame = frame_bytes
                     frame_available.set()
