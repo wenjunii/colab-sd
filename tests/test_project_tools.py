@@ -275,6 +275,47 @@ class ProjectToolsChecks(unittest.TestCase):
             self.skipTest('A Git checkout is needed to check ignore rules')
         self.assertEqual(result.returncode, 1, 'The build-and-sync tests must be included in GitHub sync')
 
+    def test_sync_passes_empty_git_config_values_to_child_processes(self):
+        settings = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.extraHeader', 'GIT_CONFIG_VALUE_0': ''}
+        with patch.object(syncer.os, 'environ', settings), patch.object(syncer.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            syncer.run_cmd(['git', 'status'], self.root)
+            self.assertEqual(run.call_args.kwargs['env'], settings)
+
+    def test_new_checkout_ignores_local_settings_and_sync_rejects_a_forced_add(self):
+        def git(*args):
+            return syncer.run_cmd(['git', *args], self.root).stdout
+
+        git('init', '--quiet')
+        (self.root / '.gitignore').write_bytes((syncer.PROJECT_DIR / '.gitignore').read_bytes())
+        config = self.root / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_text('model = "local-only"\n')
+        git('add', '--all')
+        self.assertEqual(git('ls-files', '--', '.codex/config.toml'), '')
+        syncer.check_index(self.root)
+        git('add', '--force', '--', '.codex/config.toml')
+        with self.assertRaisesRegex(syncer.SyncError, 'config.toml'):
+            syncer.sync('do not publish', self.root)
+        self.assertEqual(git('ls-files', '--', '.codex/config.toml').strip(), '.codex/config.toml')
+        self.assertEqual(config.read_text(), 'model = "local-only"\n')
+
+    def test_sync_checks_new_files_after_staging_and_stops_before_commit(self):
+        commands = []
+
+        def run(command, root, **kwargs):
+            commands.append(command)
+            if command == ['git', 'diff', '--cached', '--check']:
+                raise syncer.SyncError('trailing whitespace')
+            output = {'branch': 'main', 'status': '?? new-file'}.get(command[1], '')
+            return SimpleNamespace(returncode=0, stdout=output, stderr='')
+
+        with patch.object(syncer, 'build_and_check'), patch.object(syncer, 'run_cmd', side_effect=run):
+            with self.assertRaisesRegex(syncer.SyncError, 'trailing whitespace'):
+                syncer.sync('message', self.root)
+        self.assertIn(['git', 'add', '--all'], commands)
+        self.assertFalse(any(cmd[1] in ('commit', 'push') for cmd in commands))
+
     def test_sync_retries_unpushed_commit_with_a_clean_working_tree(self):
         commands = []
 
@@ -297,6 +338,7 @@ class ProjectToolsChecks(unittest.TestCase):
             if command[:2] == ['git', 'push'] and command[-1] == 'main':
                 return SimpleNamespace(returncode=1, stdout='', stderr='GH013 protected branch')
             if command[:3] == ['gh', 'pr', 'create']:
+                self.assertIn('--draft', command)
                 body = Path(command[command.index('--body-file') + 1]).read_text()
                 self.assertIn('\n\nValidation:', body)
                 return SimpleNamespace(returncode=0, stdout='https://github.com/example/repo/pull/1', stderr='')
@@ -307,6 +349,23 @@ class ProjectToolsChecks(unittest.TestCase):
         self.assertTrue(url.endswith('/1'))
         self.assertFalse(any(command[:3] == ['gh', 'pr', 'merge'] for command in commands))
         self.assertTrue(any(command[:3] == ['git', 'switch', '-c'] and command[-1].startswith('codex/') for command in commands))
+
+    def test_explicit_merge_creates_a_non_draft_pr_without_admin_override(self):
+        commands = []
+
+        def run(command, root, **kwargs):
+            commands.append(command)
+            if command[:2] == ['git', 'push'] and command[-1] == 'main':
+                return SimpleNamespace(returncode=1, stdout='', stderr='GH013 protected branch')
+            if command[:3] == ['gh', 'pr', 'create']:
+                self.assertNotIn('--draft', command)
+                return SimpleNamespace(returncode=0, stdout='https://github.com/example/repo/pull/3', stderr='')
+            return SimpleNamespace(returncode=0, stdout='main' if command[1] == 'branch' else '', stderr='')
+
+        with patch.object(syncer, 'build_and_check'), patch.object(syncer, 'run_cmd', side_effect=run), patch('builtins.print'):
+            syncer.sync('message', self.root, merge=True)
+        self.assertIn(['gh', 'pr', 'merge', 'https://github.com/example/repo/pull/3',
+                       '--merge', '--delete-branch'], commands)
 
     def test_protected_branch_uses_custom_pr_description_verbatim(self):
         description = 'Improve streaming reliability.\n\nValidation: project checks pass.\nLiteral `code` and $(text).\n'

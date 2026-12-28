@@ -673,7 +673,9 @@ The JPEG run included local scheduling delays. Median server processing time inc
 
 ### Test environment and GPU checks
 
-In an isolated Python 3.11 environment, install `requirements-test.txt` with the PyTorch CPU wheel index shown below, then run `python -m unittest discover -s tests -v`. The model stand-ins need no GPU or downloaded weights. The requirements select Torch 2.13.0, Transformers 5.10.1, a compatible Hugging Face Hub 1.x, FastAPI 0.162.0, and patched Pillow/filelock/setuptools versions. Python 3.11 is required by the patched Pillow and filelock releases; recreate older development environments. These checks cover streaming, controls, recovery, frame limits, TouchDesigner callbacks, native build failure handling, notebook consistency, launcher ownership, sync failures, and dependency audit coverage. Live Colab performance and image quality still require a GPU integration run.
+Use an isolated Python 3.11 environment with the CPU wheel index shown below. The test suite uses Torch 2.13.0, Transformers 5.25.0, Hugging Face Hub 2.8.0 and FastAPI 0.162.0. Transformers 5.25.0 requires Hub 2.4 or later within the 2.x series. To update an existing test environment, rerun the install and `pip check` commands below. The tests use model stand-ins and need no GPU or downloaded weights.
+
+The Colab and workstation installers keep their own dependency versions. The SDXL and Krea compatibility checks load the matching Transformers, Hub and tokenizer packages in temporary folders. This keeps the older backends testable after the CPU upgrade. The [dependency notes](SECURITY.md) explain what the audit covers. Live GPU performance and image quality need separate validation.
 
 GPU integration verified on 2026-10-31 at 512 × 512 with an A100, Python 3.13.16, PyTorch 2.11.0+cu130, Torch-TensorRT 2.11.0, and TensorRT 10.15.1.29. Both UNets compiled completely into TensorRT and passed numerical comparison against native output. WebSocket checks decoded non-flat JPEG frames in both modes, changed image denoise strength from 0.2 to 0.9, blended prompts, and switched back to text generation. Larger profiles and other GPU types need their own integration checks. The compiler exports standard attention operations and uses the validated FP16 builder configuration to avoid FlashAttention conversion and strong-typing compiler failures.
 
@@ -737,15 +739,21 @@ The shared MCP is also used by `2d-3d`, `video-effects`, and `td-knowledge-mcp`.
 
 ## 🛠️ Automated Sync to GitHub
 
-Whenever you want to backup your project:
-* On Windows, double-click **`sync.bat`**.
-* Or from PowerShell/Terminal, run:
-  ```powershell
-  python sync_to_github.py "Your commit message"
-  ```
-The script rebuilds both TouchDesigner archives, regenerates all four Colab notebooks (StreamDiffusion, Waypoint, Krea and LTX), runs tests and consistency checks, then stages, commits, and pushes the current branch. Any failed check stops the workflow. A clean working tree still retries an earlier unpushed commit. If `main` rejects a push because it is protected, the script creates a `codex/sync-*` branch and pull request. Other push failures stop without creating extra branches.
+On Windows, double-click **`sync.bat`** to use the project's `.venv\Scripts\python.exe` if present. Otherwise the launcher uses `python` from your PATH. To supply a commit message or check the build first, run these commands in the project folder with the [CPU test environment](#test-environment-and-gpu-checks) prepared.
 
-Use `python sync_to_github.py --check` for build and validation without Git changes, or `--dry-run` to describe the workflow without running commands. Protected-branch pull requests remain open by default. `--merge` explicitly requests merging; `--admin` additionally requests a protection bypass and requires `--merge`. Merge failures are reported and preserve the branch and PR for follow-up.
+```powershell
+.\.venv\Scripts\python.exe sync_to_github.py --check
+git status --short
+.\.venv\Scripts\python.exe sync_to_github.py "Your commit message"
+```
+
+Sync rebuilds the TouchDesigner project and standalone component, regenerates all four Colab notebooks, and runs tests and consistency checks. It stages **all non-ignored changes** in the checkout and checks the staged diff before committing and pushing the current branch. A failed local check stops publication. A clean working tree still retries an earlier unpushed commit.
+
+GitHub runs the [dependency audit](SECURITY.md#cpu-checks) and backend compatibility checks separately on code pull requests. Check those results before merging even if the local sync succeeded.
+
+Keep personal Codex model and reasoning preferences in `.codex/config.toml`. Git ignores this file. If it was force-added, sync stops and leaves the index intact. For a newly staged local file, run `git restore --staged -- .codex/config.toml` to keep the file on disk and remove it from the proposed commit. This setting has no effect on generation models.
+
+Use `--check` to rebuild and validate without staging, committing or pushing. Use `--dry-run` to preview the workflow. If branch protection rejects a push to `main`, sync creates a `codex/sync-*` branch and opens a **draft pull request**. Other push failures preserve the local commit for retry. An explicit `--merge` creates a non-draft PR and requests a merge. The separate `--admin` option requests a protection bypass and requires `--merge`. Merge failures preserve the branch and PR for follow-up.
 
 Supply `--pr-body-file path/to/description.txt` to publish a detailed UTF-8 PR description with its line breaks preserved. The sync log prints the test summary, and `sync.bat` preserves the Python script's exit code. After creating a protected-branch PR, wait for **Project checks** before merging it.
 

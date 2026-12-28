@@ -9,12 +9,18 @@ import tempfile
 import urllib.request
 
 from krea_assets import MODEL_ID, MODEL_REVISION, WAN_ID, WAN_REVISION, KREA_FILES, WAN_FILES, prepare_pipeline
+from krea_setup import DEPENDENCIES as KREA_DEPENDENCIES
 from krea_weights import KREA_WEIGHTS, WAN_WEIGHTS, stage_snapshot
 
-PACKAGES = ('diffusers==0.42.1', 'accelerate==1.12.0', 'peft==0.21.2',
-            'einops==0.8.2', 'ftfy==6.3.1', 'wcwidth==0.9.4', 'imageio==2.38.1',
-            'huggingface-hub==1.33.0', 'psutil==7.2.2', 'importlib-metadata==10.1.0',
-            'zipp==3.23.1', 'requests==2.34.2', 'safetensors==0.8.0', 'sentencepiece==0.2.1')
+# Match the Krea runtime in the probe even when the CPU suite uses Hub 2.x.
+PACKAGES = (
+    *(pin for pin in KREA_DEPENDENCIES if pin.startswith((
+        'diffusers==', 'transformers==', 'huggingface-hub==', 'accelerate==', 'peft==',
+        'einops==', 'ftfy==', 'imageio==', 'sentencepiece=='))),
+    # Transformers 5.10 uses the 0.12 API. The CPU suite supplies 0.19.
+    'tokenizers==0.22.2', 'kernels==0.12.3', 'wcwidth==0.9.4', 'psutil==7.2.2', 'importlib-metadata==10.1.0',
+    'zipp==3.23.1', 'requests==2.34.2', 'safetensors==0.8.0',
+)
 
 SMOKE = '''import sys
 from diffusers import ModularPipeline, BitsAndBytesConfig, AutoencoderKLWan
@@ -51,10 +57,11 @@ def main():
         wan = scratch / 'wan-snapshot'
         env = {**os.environ, 'PYTHONPATH': str(packages), 'PYTHONDONTWRITEBYTECODE': '1',
                'HF_MODULES_CACHE': str(scratch / 'modules'), 'HF_HUB_CACHE': str(scratch / 'hub'),
-               'HF_HUB_OFFLINE': '1', 'DIFFUSERS_ENABLE_HUB_KERNELS': '0', 'DISABLE_SAGEATTENTION': '1',
+               'HF_HUB_OFFLINE': '1', 'USE_HUB_KERNELS': '0',
+               'DIFFUSERS_ENABLE_HUB_KERNELS': '0', 'DISABLE_SAGEATTENTION': '1',
                'TMPDIR': str(scratch), 'TMP': str(scratch), 'TEMP': str(scratch),
                'PIP_CONFIG_FILE': os.devnull, 'PIP_INDEX_URL': 'https://pypi.org/simple', 'PIP_EXTRA_INDEX_URL': ''}
-        subprocess.run([sys.executable, '-B', '-m', 'pip', 'install', '--no-cache-dir', '--no-deps', '--only-binary=:all:',
+        subprocess.run([sys.executable, '-B', '-m', 'pip', 'install', '--no-compile', '--no-cache-dir', '--no-deps', '--only-binary=:all:',
                         '--target', str(packages), *PACKAGES], env=env, check=True, timeout=180)
 
         def fetch(item):

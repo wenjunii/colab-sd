@@ -2,13 +2,17 @@
 
 ## CPU checks
 
-`requirements-test.txt` is used by GitHub Actions and the offline model stand-ins. It uses Torch 2.13.0 and Transformers 5.10.1 to address the 27 Dependabot alerts reported against the previous Torch 2.5.1 and Transformers 4.39.3 pins. Transformers 5.10.1 requires Hugging Face Hub >=1.5,<2; keeping the old Hub 0.25.2 pin prevents installation. FastAPI is upgraded with its compatible Starlette dependency as well. The wider installed-package audit also requires Pillow >=13, filelock >=4.2.1, and setuptools >=84.1.0. Patched Pillow and filelock require Python 3.11, which is now the development and CI baseline.
+`requirements-test.txt` is used by GitHub Actions and the offline model stand-ins. The Python 3.11 CPU environment pairs Torch 2.13.0 with Transformers 5.25.0 and Hugging Face Hub 2.8.0. Transformers 5.25.0 addresses [GHSA-p9cj-vqc4-6qf6](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6) in the Transformers serving command and requires Hub >=2.4,<3. The CPU dependency floors also include Pillow >=13, filelock >=4.2.1 and setuptools >=84.1.0.
+
+The CPU inventory audit excludes the separate GPU environments and the temporary compatibility checks. StreamDiffusion, Waypoint and Krea probes import their existing runtime versions in disposable directories. The Waypoint and Krea probes pair Transformers 5.10.1 with Tokenizers 0.22.2 and the corresponding Hub 1.x package. They use the compatible `kernels==0.12.3` API with Hub kernel downloads disabled. The probes use local fixtures and pinned assets and do not launch the Transformers serving command. The CPU upgrade leaves the Colab and workstation runtime pins unchanged.
 
 The workflow installs these requirements with the official PyTorch CPU wheel index in one resolver transaction, runs `pip check` before the tests, and audits the installed environment with `audit_dependencies.py` and `pip-audit`. Future Torch updates therefore also update the wheel selected by CI, without a second version pin in the workflow. The audit reports newly published vulnerabilities as CI failures instead of suppressing alerts.
 
 `pip-audit` cannot look up Torch's local `+cpu` version on PyPI. The audit helper therefore creates an exact inventory of the installed packages, maps only the official Torch `+cpu` build to its base release, and audits that inventory without resolving or installing packages again. Other local builds are rejected. Skipped or missing audit results fail the check so an unaudited package cannot silently pass.
 
-To audit the installed development environment:
+**Pillow advisory.** [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) affects Pillow through 13.0.0. The project does not call the affected `ImageMath` operations directly. The audit still fails on affected versions. When a patched 13.x wheel is available on [PyPI](https://pypi.org/project/pillow/), upgrade Pillow in the CPU environment, run `pip check` and repeat the tests and audit. Review the separate GPU pins before updating those environments.
+
+To audit the installed development environment, run the following commands.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pip-audit==2.10.1
