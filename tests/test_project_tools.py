@@ -287,7 +287,9 @@ class ProjectToolsChecks(unittest.TestCase):
             return syncer.run_cmd(['git', *args], self.root).stdout
 
         git('init', '--quiet')
-        (self.root / '.gitignore').write_bytes((syncer.PROJECT_DIR / '.gitignore').read_bytes())
+        # The fixture's fresh Git config may differ from a Windows checkout under WSL.
+        rules = (syncer.PROJECT_DIR / '.gitignore').read_text(encoding='utf-8')
+        (self.root / '.gitignore').write_text(rules, encoding='utf-8', newline='\n')
         config = self.root / '.codex/config.toml'
         config.parent.mkdir()
         config.write_text('model = "local-only"\n')

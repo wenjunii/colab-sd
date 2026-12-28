@@ -689,7 +689,9 @@ Native TouchDesigner 2025.32820 validation on 2026-11-03 reproduced welcome arri
 
 Colab transport comparison verified on 2026-11-03 with the same loaded A100 TensorRT pipelines, native TouchDesigner 2025.32820, **1024 × 768 img2img**, and Fast JPEG quality. The existing QUIC tunnel delivered about 3 FPS with roughly 2,000 ms display ACK RTT. A separate HTTP/2 tunnel to the same server delivered 7.7–8.2 FPS across sustained samples; with Video Buffer = 3, a sample measured 8.0 FPS, 54 ms probe RTT, and 239 ms display ACK RTT. TouchDesigner's actual output texture remained 1024 × 768. Models were not restarted or rebuilt, and JPEG quality was unchanged. The new tunnel also used a different Cloudflare edge, so this demonstrates an improvement on this connection, not a universal HTTP/2 advantage. ACK RTT includes the return acknowledgement and is not camera-to-screen latency.
 
-Windows setup:
+On Linux, the CPU checks currently build a [patched Pillow revision](SECURITY.md#pillow-on-linux-cpu). Install a C/C++ toolchain, Python development headers and JPEG, zlib and WebP development packages before running pip. GitHub Actions prepares these libraries on Ubuntu. Windows continues to use released wheels. The dependency audit still flags Pillow 13.0.0 there.
+
+For Windows, use the following commands.
 
 ```powershell
 py -3.11 -m venv .venv

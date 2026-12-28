@@ -10,7 +10,13 @@ The workflow installs these requirements with the official PyTorch CPU wheel ind
 
 `pip-audit` cannot look up Torch's local `+cpu` version on PyPI. The audit helper therefore creates an exact inventory of the installed packages, maps only the official Torch `+cpu` build to its base release, and audits that inventory without resolving or installing packages again. Other local builds are rejected. Skipped or missing audit results fail the check so an unaudited package cannot silently pass.
 
-**Pillow advisory.** [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) affects Pillow through 13.0.0. The project does not call the affected `ImageMath` operations directly. The audit still fails on affected versions. When a patched 13.x wheel is available on [PyPI](https://pypi.org/project/pillow/), upgrade Pillow in the CPU environment, run `pip check` and repeat the tests and audit. Review the separate GPU pins before updating those environments.
+### Pillow on Linux CPU
+
+The Linux CPU environment builds Pillow `13.1.0.dev0` from [upstream commit f1d7ae1](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08) ([MIT-CMU](https://github.com/python-pillow/Pillow/blob/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08/LICENSE)). It fixes [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) in ImageMath. Pip verifies the source archive against the SHA-256 in `requirements-test.txt`. For this development version the audit also requires the exact URL and digest in pip's installation record.
+
+PyPI has no release record for this snapshot. The audit uses [pip-audit's OSV service](https://github.com/pypa/pip-audit#usage) for this version only. OSV checks the declared package version. The source pin identifies the exact patch. Published packages still use PyPI. Missing results, advisory findings and service errors fail the job. No advisory ID is ignored.
+
+This is a temporary Linux CPU fix. Other platforms use released wheels. Windows and GPU installations with Pillow 13.0.0 remain affected, and the audit still rejects that release. When a patched wheel ships, replace both platform requirements with the new release floor, retire the snapshot checks and OSV routing, and update the separate GPU pins after compatibility testing.
 
 To audit the installed development environment, run the following commands.
 
@@ -85,7 +91,7 @@ Fast also applies PyTorch's Conv3d-only VAE weight memory-format conversion; dim
 
 ## Workstation access
 
-`workstation.py setup` creates its own environment rather than modifying system Python. It reuses the same legacy model dependency pins listed above, with a selected CUDA Torch wheel and patched Pillow/filelock/setuptools. The CPU dependency audit does not establish security of this GPU environment.
+`workstation.py setup` creates its own environment with the legacy model dependency pins listed above, a selected CUDA Torch wheel and separate Pillow, filelock and setuptools requirements. The CPU dependency audit does not cover this GPU environment.
 
 `setup --backend waypoint` instead uses `.workstation-waypoint` and the same pinned Waypoint installer/adapter as Colab. The two backend environments cannot be reused as one another's setup target. An incomplete install is marked not ready, and launch verifies the backend/runtime revision and dependency signature before GPU startup. Optional `--prompt-seeds` is recorded at setup and controls the child's seed-generator feature flag; it does not install the legacy SD-Turbo application stack. `--prompt-seed-model` accepts only the two fixed models, persists at setup or overrides the child at start, and requires prompt seeds to be enabled. The dependency and model-license limitations in the Waypoint section still apply, including SD-Turbo/SDXL-Turbo's separate commercial-use terms for optional prompt seeds. Native workstation Waypoint GPU inference remains unverified.
 
