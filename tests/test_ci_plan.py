@@ -41,6 +41,13 @@ class CICheckSelection(unittest.TestCase):
                 self.assertTrue(all(plan[key] for key in ('cpu', 'windows', 'ltx', 'waypoint')))
                 self.assertEqual(len(plan['windows_matrix']['include']), 2)
 
+    def test_pillow_wheel_changes_select_both_windows_versions_and_cpu(self):
+        plan = ci_plan.plan_checks(['vendor/pillow/pillow-test.whl'])
+        self.assertTrue(plan['cpu'] and plan['windows'])
+        self.assertEqual(len(plan['windows_matrix']['include']), 2)
+        self.assertFalse(plan['ltx'] or plan['waypoint'])
+        self.assertFalse(ci_plan.plan_checks(['vendor/pillow/README.md'])['windows'])
+
     def test_manual_run_selects_all_without_requiring_merge_history(self):
         with tempfile.TemporaryDirectory(prefix='colab-sd-ci-plan-') as directory:
             output = Path(directory).resolve() / 'outputs.txt'

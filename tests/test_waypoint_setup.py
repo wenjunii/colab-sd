@@ -98,13 +98,16 @@ class WaypointSetupChecks(unittest.TestCase):
         (self.root / 'installed.json').write_text(json.dumps(signature))
         (self.root / ('cloudflared.exe' if os.name == 'nt' else 'cloudflared')).touch()
         with patch.object(installer, 'ensure_environment', return_value=(self.python, False)), \
+             patch.object(installer, 'prepare_pillow') as pillow, \
                 patch.object(installer.subprocess, 'run', return_value=result()) as run:
             installer.setup(self.root)
+            pillow.assert_called_once_with(self.python)
         self.assertFalse(any('install' in call.args[0] for call in run.call_args_list))
 
     def test_prompt_seed_dependencies_are_opt_in_and_reused_after_setup(self):
         (self.root / ('cloudflared.exe' if os.name == 'nt' else 'cloudflared')).touch()
         with patch.object(installer, 'ensure_environment', return_value=(self.python, False)), \
+             patch.object(installer, 'prepare_pillow') as pillow, \
                 patch.object(installer.subprocess, 'run', return_value=result()) as run:
             installer.setup(self.root, prompt_seeds=True)
             installs = [c.args[0] for c in run.call_args_list if 'install' in c.args[0]]

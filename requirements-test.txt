@@ -2,10 +2,12 @@
 torch==2.13.0
 numpy==1.26.4
 opencv-python-headless==4.10.0.84
-# Temporary Linux CPU build with Pillow's upstream CVE-2026-137940 fix.
+# Temporary builds with Pillow's upstream CVE-2026-137940 fix.
 # Switch back to a released wheel on all platforms once a patched 13.x ships.
 Pillow @ https://codeload.github.com/python-pillow/Pillow/tar.gz/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08#sha256=df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05 ; sys_platform == "linux"
-Pillow>=13,<14 ; sys_platform != "linux"
+file:./vendor/pillow/pillow-13.1.0.dev0-cp311-cp311-win_amd64.whl#sha256=0e732efc4b56c66539d3de6bea705b417ebacad75e8da0a52e1506ebe0652b0a ; sys_platform == "win32" and python_version == "3.11"
+file:./vendor/pillow/pillow-13.1.0.dev0-cp313-cp313-win_amd64.whl#sha256=658a078c8b91c2576b6f35bc3130923de318cfe492522f04995ce1975841e2ba ; sys_platform == "win32" and python_version == "3.13"
+Pillow>=13.1,<14 ; sys_platform != "linux" and (sys_platform != "win32" or (python_version != "3.11" and python_version != "3.13"))
 transformers==5.25.0
 huggingface-hub==2.8.0
 # The isolated Hub 1.x and legacy Diffusers probes also need these HTTP clients.

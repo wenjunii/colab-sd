@@ -7,17 +7,27 @@ import importlib.util
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.request
+from urllib.parse import urlsplit
 
+PILLOW_SNAPSHOT = '13.1.0.dev0'
+PILLOW_PIN = 'pillow==' + PILLOW_SNAPSHOT
+PILLOW_URL = 'https://codeload.github.com/python-pillow/Pillow/tar.gz/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08'
+PILLOW_SHA256 = 'df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05'
+PILLOW_WINDOWS = {
+    '311': '0e732efc4b56c66539d3de6bea705b417ebacad75e8da0a52e1506ebe0652b0a',
+    '313': '658a078c8b91c2576b6f35bc3130923de318cfe492522f04995ce1975841e2ba',
+}
 UPSTREAM_REVISION = 'b623251dc055e1fd858d53509aa43e09dfc5cdc0'
 CORE_DEPENDENCIES = (
     'diffusers==0.24.0', 'transformers==4.39.3',
     'huggingface-hub==0.25.2', 'accelerate==0.30.1',
     'fastapi', 'uvicorn', 'websockets', 'python-multipart',
-    'opencv-python-headless', 'pillow',
+    'opencv-python-headless', PILLOW_PIN,
     'aiortc==1.17.2', 'av==17.1.0',
 )
 DEFAULT_DRIVE_MODEL_FOLDER = 'StreamDiffusion/models'
@@ -35,6 +45,91 @@ def pip_cache_arguments(default_no_cache=True):
     if cache:
         return ['--cache-dir', str(Path(cache).expanduser().resolve())]
     return ['--no-cache-dir'] if default_no_cache else []
+
+
+def pillow_artifact():
+    """Resolve the build for the interpreter performing setup."""
+    if sys.platform == 'linux':
+        return PILLOW_URL, PILLOW_SHA256
+    abi = f'{sys.version_info.major}{sys.version_info.minor}'
+    if sys.platform != 'win32' or abi not in PILLOW_WINDOWS:
+        raise RuntimeError('Use Linux or 64-bit Windows CPython 3.11 or 3.13 for this Pillow build.')
+    wheel = f'pillow-{PILLOW_SNAPSHOT}-cp{abi}-cp{abi}-win_amd64.whl'
+    return (Path(__file__).resolve().parent / 'vendor' / 'pillow' / wheel).as_uri(), PILLOW_WINDOWS[abi]
+
+
+def pillow_requirement():
+    url, digest = pillow_artifact()
+    return f'Pillow @ {url}#sha256={digest}'
+
+
+def verify_pillow_source(version, record):
+    """Check the pip installation record. Older builds can share the same dev version."""
+    if version != PILLOW_SNAPSHOT:
+        raise ValueError(f'Expected patched Pillow {PILLOW_SNAPSHOT}, found {version}')
+    source = json.loads(record or '{}')
+    try:
+        url = source['url']
+        digest = source['archive_info']['hashes']['sha256']
+    except (KeyError, TypeError) as exc:
+        raise ValueError('Missing Pillow snapshot provenance') from exc
+    expected, sha256 = pillow_artifact()
+    # Pip records relative requirements and absolute wheel paths differently.
+    # The digest fixes the complete file, including the native extension.
+    if sys.platform == 'win32' and isinstance(url, str):
+        parsed = urlsplit(url)
+        matches = (parsed.scheme == 'file' and not parsed.netloc
+                   and parsed.path.rsplit('/', 1)[-1] == expected.rsplit('/', 1)[-1])
+    else:
+        matches = url == expected
+    if not matches or digest != sha256:
+        raise ValueError('Pillow snapshot does not match the pinned upstream fix')
+
+
+def check_pillow():
+    """Validate the actual server interpreter before loading models."""
+    try:
+        dist = importlib.metadata.distribution('Pillow')
+        verify_pillow_source(dist.version, dist.read_text('direct_url.json'))
+    except (importlib.metadata.PackageNotFoundError, ValueError) as exc:
+        raise RuntimeError('Pillow verification failed. Rerun Colab Step 2 or workstation setup '
+                           'for the selected backend before starting the server.') from exc
+
+
+def prepare_pillow(python, environment=None):
+    """Check the target environment independently of the notebook kernel and setup marker."""
+    executable = str(python)
+    probe = [executable, '-I', '-B', '-c',
+             'import importlib.metadata as m, json; '
+             'd = m.distribution("Pillow"); '
+             'print(json.dumps([d.version, d.read_text("direct_url.json")]))']
+
+    def ready():
+        result = subprocess.run(probe, capture_output=True, text=True, env=environment)
+        if result.returncode:
+            return False
+        try:
+            version, record = json.loads(result.stdout)
+            verify_pillow_source(version, record)
+            return True
+        except (ValueError, TypeError):
+            return False
+
+    if ready():
+        return
+    if sys.platform == 'linux' and 'google.colab' in sys.modules:
+        # Colab VMs vary. Never install OS packages on a workstation.
+        headers = ('jpeglib.h', 'zlib.h', 'webp/encode.h')
+        if not all((Path('/usr/include') / name).is_file() for name in headers) or not shutil.which('gcc'):
+            subprocess.run(['apt-get', 'update', '-qq'], check=True)
+            subprocess.run(['apt-get', 'install', '-y', '--no-install-recommends', 'build-essential',
+                            'libjpeg-dev', 'zlib1g-dev', 'libwebp-dev'], check=True)
+    print('Installing verified Pillow build for the selected Python environment.', flush=True)
+    subprocess.run([executable, '-m', 'pip', 'install', *pip_cache_arguments(), '--no-deps',
+                    '--force-reinstall', '--index-url', 'https://pypi.org/simple', pillow_requirement()],
+                   env=environment, check=True)
+    if not ready():
+        raise RuntimeError('Pillow verification failed after installation. Check the active Python environment.')
 
 
 def model_cache_arguments():
@@ -253,6 +348,7 @@ def setup_environment(root='/content/StreamDiffusion', use_google_drive=False,
     root = Path(root).resolve()
     checkout_streamdiffusion(root)
     os.chdir(root)
+    prepare_pillow(sys.executable)
     # Resolve the editable package and compatibility pins together so a later
     # install cannot silently undo earlier transformer/hub constraints.
     marker = root / '.bridge-installed.json'

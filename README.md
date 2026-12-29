@@ -10,6 +10,25 @@ Real-time generative AI pipeline bridging **[StreamDiffusion](https://github.com
 
 ---
 
+## Updating Pillow on an existing installation
+
+The [Pillow security fix](SECURITY.md#pillow-builds) applies to StreamDiffusion (SD and SDXL), Waypoint, Krea and LTX. Stop the bridge you are updating first. The new server checks the installed build before loading any models.
+
+- **Colab** — Open the updated notebook for your backend. Run Step 2 and all following cells again. On a new VM, start with Step 1. The first Linux build compiles Pillow and may need to install missing development headers in the VM. Keep your existing Drive folders.
+- **Windows** — Keep `vendor/pillow` with your checkout. The two verified wheels cover 64-bit CPython 3.11 and 3.13 without a compiler.
+- **Linux workstations** — Install a compiler, the matching Python headers, and JPEG, zlib and WebP development libraries. On Debian or Ubuntu the library packages are `libjpeg-dev zlib1g-dev libwebp-dev`. Workstation setup leaves system packages alone.
+
+On each workstation rerun the setup command for each backend you use. Keep your existing setup flags, including any custom `--runtime`, model cache, CUDA selection or Waypoint prompt seeds. Replace `py -3.11` and `py -3.13` with `python3.11` and `python3.13` on Linux.
+
+```powershell
+py -3.11 workstation.py setup
+py -3.11 workstation.py setup --backend waypoint
+py -3.11 workstation.py setup --backend krea
+py -3.13 workstation.py setup --backend ltx
+```
+
+Then start that backend normally. Setup reuses a verified Pillow installation on later runs. No model cache deletion or local TouchDesigner update is needed for this fix.
+
 ## 🌟 Key Features
 
 * **Two Server Locations:** Choose **Google Colab** or **RTX Workstation (Windows / Linux)**. Each location remembers its own server URL. TouchDesigner uses the local GPU for its TOP network and display; the server runs diffusion.
@@ -689,7 +708,7 @@ Native TouchDesigner 2025.32820 validation on 2026-11-03 reproduced welcome arri
 
 Colab transport comparison verified on 2026-11-03 with the same loaded A100 TensorRT pipelines, native TouchDesigner 2025.32820, **1024 × 768 img2img**, and Fast JPEG quality. The existing QUIC tunnel delivered about 3 FPS with roughly 2,000 ms display ACK RTT. A separate HTTP/2 tunnel to the same server delivered 7.7–8.2 FPS across sustained samples; with Video Buffer = 3, a sample measured 8.0 FPS, 54 ms probe RTT, and 239 ms display ACK RTT. TouchDesigner's actual output texture remained 1024 × 768. Models were not restarted or rebuilt, and JPEG quality was unchanged. The new tunnel also used a different Cloudflare edge, so this demonstrates an improvement on this connection, not a universal HTTP/2 advantage. ACK RTT includes the return acknowledgement and is not camera-to-screen latency.
 
-On Linux, the CPU checks currently build a [patched Pillow revision](SECURITY.md#pillow-on-linux-cpu). Install a C/C++ toolchain, Python development headers and JPEG, zlib and WebP development packages before running pip. GitHub Actions prepares these libraries on Ubuntu. Windows continues to use released wheels. The dependency audit still flags Pillow 13.0.0 there.
+The CPU checks and GPU installers share [verified Pillow builds](SECURITY.md#pillow-builds). On Linux, install a C/C++ toolchain, Python development headers and JPEG, zlib and WebP development packages before running pip. On Windows, run the commands from the repository root so pip can read the two files in `vendor/pillow` and select the wheel for your interpreter.
 
 For Windows, use the following commands.
 
@@ -769,6 +788,7 @@ Normal GitHub sync stays enabled. **Project checks run once per pull-request rev
 | Bridge, TouchDesigner, notebooks, tests or other code | CPU tests, notebook consistency, source/API probes and dependency audit |
 | Krea runtime / dependencies | Matching Windows Krea import check, plus CPU checks |
 | LTX runtime / dependencies | Linux LTX dependency/build/import checks and Windows LTX imports, plus CPU checks |
+| Windows Pillow wheels only | Both Windows Python versions and CPU checks |
 | Shared installers, test dependency pins or CI policy | All project checks |
 
 Krea setup and weight helpers are also used by LTX, so changing them selects both applicable stacks. A failure to read PR history fails the selection job instead of silently skipping validation. Documentation skips and conditional jobs do not disable local checks or change model/runtime behavior. Existing GitHub-managed CodeQL/security settings are preserved; these can still run separately.

@@ -10,13 +10,15 @@ The workflow installs these requirements with the official PyTorch CPU wheel ind
 
 `pip-audit` cannot look up Torch's local `+cpu` version on PyPI. The audit helper therefore creates an exact inventory of the installed packages, maps only the official Torch `+cpu` build to its base release, and audits that inventory without resolving or installing packages again. Other local builds are rejected. Skipped or missing audit results fail the check so an unaudited package cannot silently pass.
 
-### Pillow on Linux CPU
+### Pillow builds
 
-The Linux CPU environment builds Pillow `13.1.0.dev0` from [upstream commit f1d7ae1](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08) ([MIT-CMU](https://github.com/python-pillow/Pillow/blob/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08/LICENSE)). It fixes [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) in ImageMath. Pip verifies the source archive against the SHA-256 in `requirements-test.txt`. For this development version the audit also requires the exact URL and digest in pip's installation record.
+All four Colab and workstation installers and the CPU checks use Pillow `13.1.0.dev0` with the [ImageMath fix for CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9). Linux builds from [upstream commit f1d7ae1](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08) ([MIT-CMU](https://github.com/python-pillow/Pillow/blob/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08/LICENSE)). Windows uses the [bundled CPython 3.11 and 3.13 wheels](vendor/pillow/README.md) from Pillow's later build at `83ce0fe3c6169cf12a3571c84960f2cf5129e8b0`.
 
-PyPI has no release record for this snapshot. The audit uses [pip-audit's OSV service](https://github.com/pypa/pip-audit#usage) for this version only. OSV checks the declared package version. The source pin identifies the exact patch. Published packages still use PyPI. Missing results, advisory findings and service errors fail the job. No advisory ID is ignored.
+Pip verifies the archive or wheel SHA-256 during installation. Because multiple builds share a development version, the installers, server startup and CPU audit also check the recorded source and SHA-256 in pip's `direct_url.json`. The Linux archive URL must match exactly. Windows requires a local wheel with the expected filename and digest for its interpreter. Setup checks the target interpreter even when a previous setup marker matches. Missing or mismatched records trigger a Pillow reinstall during setup and stop server startup before model loading.
 
-This is a temporary Linux CPU fix. Other platforms use released wheels. Windows and GPU installations with Pillow 13.0.0 remain affected, and the audit still rejects that release. When a patched wheel ships, replace both platform requirements with the new release floor, retire the snapshot checks and OSV routing, and update the separate GPU pins after compatibility testing.
+PyPI has no release record for these builds. The CPU audit uses [pip-audit's OSV service](https://github.com/pypa/pip-audit#usage) for this version only. OSV checks the declared package version. The artifact pins identify the exact builds. Published packages still use PyPI. Missing results, advisory findings and service errors fail the job. No advisory ID is ignored.
+
+Existing environments retain their installed version until setup runs again. Update each backend separately. Once a patched stable wheel is available and tested, switch the shared pin and CPU requirements together, remove the bundled wheels and snapshot verification, and return Pillow to the standard PyPI audit.
 
 To audit the installed development environment, run the following commands.
 

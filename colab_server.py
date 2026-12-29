@@ -732,6 +732,8 @@ def load_pipeline():
 
 @app.on_event("startup")
 async def startup_event():
+    from colab_setup import check_pillow
+    check_pillow()
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(model_executor, load_pipeline)
 

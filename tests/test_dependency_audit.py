@@ -5,15 +5,17 @@ import unittest
 from unittest.mock import call, patch
 
 import audit_dependencies as audit
+import colab_setup
 from audit_dependencies import installed_requirements, validate_report
 
 
 class DependencyAuditChecks(unittest.TestCase):
     def test_verified_pillow_source_uses_osv_and_published_packages_use_pypi(self):
-        pin = f'Pillow @ {audit.PILLOW_URL}#sha256={audit.PILLOW_SHA256}'
+        pin = f'Pillow @ {colab_setup.PILLOW_URL}#sha256={colab_setup.PILLOW_SHA256}'
         requirements = Path(audit.__file__).with_name('requirements-test.txt').read_text(encoding='utf-8')
         self.assertIn(pin + ' ; sys_platform == "linux"', requirements.splitlines())
-        source = {'url': audit.PILLOW_URL, 'archive_info': {'hashes': {'sha256': audit.PILLOW_SHA256}}}
+        url, digest = colab_setup.pillow_artifact()
+        source = {'url': url, 'archive_info': {'hashes': {'sha256': digest}}}
         snapshot = SimpleNamespace(metadata={'Name': 'Pillow'}, version=audit.PILLOW_SNAPSHOT,
                                    read_text=lambda name: json.dumps(source) if name == 'direct_url.json' else None)
         torch = SimpleNamespace(metadata={'Name': 'torch'}, version='2.13.0+cpu')
@@ -24,8 +26,8 @@ class DependencyAuditChecks(unittest.TestCase):
                                                 call({'torch': '2.13.0'}, 'pypi')])
 
     def test_pillow_snapshot_must_have_the_exact_source_and_digest(self):
-        for url, digest in [(None, None), ('https://example.org/other', audit.PILLOW_SHA256),
-                            (audit.PILLOW_URL, '0' * 64)]:
+        expected, sha256 = colab_setup.pillow_artifact()
+        for url, digest in [(None, None), ('https://example.org/other', sha256), (expected, '0' * 64)]:
             metadata = {'url': url, 'archive_info': {'hashes': {'sha256': digest}}}
             snapshot = SimpleNamespace(metadata={'Name': 'Pillow'}, version=audit.PILLOW_SNAPSHOT,
                                        read_text=lambda name: json.dumps(metadata) if url else None)

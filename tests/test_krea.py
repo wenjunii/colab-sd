@@ -232,6 +232,7 @@ class KreaChecks(unittest.TestCase):
                     patch.object(krea_setup.platform, 'machine', return_value='x86_64'), \
                     patch.object(krea_setup, 'require_unused_port'), \
                     patch.object(krea_setup, 'ensure_environment', return_value=(python, False)), \
+                    patch.object(krea_setup, 'prepare_pillow') as pillow, \
                     patch.object(krea_setup.subprocess, 'run') as run:
                 krea_setup.setup(root)
                 commands = [c.args[0] for c in run.call_args_list]
@@ -241,6 +242,7 @@ class KreaChecks(unittest.TestCase):
                                      for command in commands for arg in command))
                 run.reset_mock()
                 krea_setup.setup(root)
+                self.assertEqual(pillow.call_count, 2)
                 self.assertEqual(run.call_count, 2)
                 self.assertFalse(any('install' in c.args[0] for c in run.call_args_list))
 

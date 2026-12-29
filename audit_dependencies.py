@@ -9,24 +9,7 @@ import tempfile
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-
-# PyPI cannot look up unreleased builds. Only route this verified snapshot
-# to OSV, which accepts an exact package version without a PyPI release.
-PILLOW_SNAPSHOT = '13.1.0.dev0'
-PILLOW_URL = 'https://codeload.github.com/python-pillow/Pillow/tar.gz/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08'
-PILLOW_SHA256 = 'df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05'
-
-
-def verify_pillow_source(dist):
-    source = json.loads(dist.read_text('direct_url.json') or '{}')
-    try:
-        url = source['url']
-        digest = source['archive_info']['hashes']['sha256']
-    except (KeyError, TypeError) as exc:
-        raise ValueError('Missing Pillow snapshot provenance') from exc
-    if url != PILLOW_URL or digest != PILLOW_SHA256:
-        raise ValueError('Pillow snapshot does not match the pinned upstream fix')
-
+from colab_setup import PILLOW_SNAPSHOT, verify_pillow_source
 
 def installed_requirements(installed=None):
     requirements = {}
@@ -34,7 +17,7 @@ def installed_requirements(installed=None):
         name = canonicalize_name(dist.metadata['Name'])
         version = Version(dist.version)
         if name == 'pillow' and str(version) == PILLOW_SNAPSHOT:
-            verify_pillow_source(dist)
+            verify_pillow_source(dist.version, dist.read_text('direct_url.json'))
         if name == 'torch' and version.local == 'cpu':
             version = Version(version.public)
         elif version.local:

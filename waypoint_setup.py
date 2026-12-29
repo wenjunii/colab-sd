@@ -7,14 +7,14 @@ import subprocess
 import sys
 import urllib.request
 import venv
-from colab_setup import pip_cache_arguments
+from colab_setup import PILLOW_PIN, pip_cache_arguments, prepare_pillow
 
 RUNTIME_REVISION = '68b316390d576dd9f671f552803526bbf8eb2ed5'
 BOOTSTRAP_PIP = 'pip==26.3'
 DEPENDENCIES = (
     f'world_engine @ git+https://github.com/Overworldai/world_engine.git@{RUNTIME_REVISION}',
     'fastapi==0.162.0', 'uvicorn==0.49.0', 'websockets==16.0',
-    'opencv-python-headless==4.13.0.92', 'pillow==13.0.0',
+    'opencv-python-headless==4.13.0.92', PILLOW_PIN,
     'aiortc==1.17.2', 'av==17.1.0',
     'transformers==5.10.1', 'huggingface-hub==1.7.2',
 )
@@ -77,6 +77,7 @@ def setup(root, prompt_seeds=False, install_tunnel=True):
     signature = {'python': list(sys.version_info[:2]), 'dependencies': list(dependencies)}
     root.mkdir(parents=True, exist_ok=True)
     python, repaired = ensure_environment(environment)
+    prepare_pillow(python)
     reusable = not repaired and marker.exists() and json.loads(marker.read_text()) == signature
     if not reusable:
         # Windows PyPI Torch may be CPU-only; select the CUDA build explicitly.

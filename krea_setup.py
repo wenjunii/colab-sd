@@ -9,14 +9,14 @@ import sys
 import urllib.request
 
 from waypoint_setup import ensure_environment
-from colab_setup import pip_cache_arguments
+from colab_setup import PILLOW_PIN, pip_cache_arguments, prepare_pillow
 
 DEPENDENCIES = (
     'diffusers==0.42.1', 'transformers==5.10.1', 'huggingface-hub==1.33.0',
     'accelerate==1.12.0', 'bitsandbytes==0.50.2', 'peft==0.21.2',
     'einops==0.8.2', 'ftfy==6.3.1', 'sentencepiece==0.2.1', 'imageio==2.38.1',
     'fastapi==0.162.0', 'uvicorn==0.49.0', 'websockets==16.0',
-    'opencv-python-headless==4.13.0.92', 'pillow==13.0.0',
+    'opencv-python-headless==4.13.0.92', PILLOW_PIN,
     'aiortc==1.17.2', 'av==17.1.0',
 )
 TORCH = 'torch==2.13.0'
@@ -51,6 +51,7 @@ def setup(root, install_tunnel=True, project_dir=None, check_port=True):
     reusable = not repaired and marker.is_file() and json.loads(marker.read_text()) == signature
     pip_env = {key: value for key, value in os.environ.items() if not key.startswith('PIP_')}
     pip_env['PIP_CONFIG_FILE'] = os.devnull
+    prepare_pillow(python, pip_env)
     if not reusable:
         print('Krea setup: installing packages into this VM; compatible cached downloads are reused.', flush=True)
         subprocess.run([str(python), '-m', 'pip', 'install', *pip_cache_arguments(), TORCH,

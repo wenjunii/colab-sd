@@ -55,11 +55,13 @@ jobs:
           import sys
           import tempfile
           from ltx_setup import setup_environment
+          from colab_setup import prepare_pillow, check_pillow
 
           backend = os.environ['BACKEND']
           installer = importlib.import_module(backend + '_setup')
           torch_packages = list(installer.TORCH_PACKAGES) if backend == 'ltx' else [installer.TORCH]
           environment = setup_environment(sys.executable)
+          prepare_pillow(sys.executable, environment)
           subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir',
               '--index-url', 'https://download.pytorch.org/whl/cpu',
               *[pin + '+cpu' for pin in torch_packages]], env=environment, check=True)
@@ -91,6 +93,7 @@ jobs:
                   'assert not torch.cuda.is_available() and torch.version.cuda is None; '
                   'print("Windows Krea INT8 library imported on CPU")'], env=environment, check=True)
           subprocess.run([sys.executable, '-m', 'pip', 'check'], env=environment, check=True)
+          check_pillow()
           print('Windows pinned-stack checks passed; disposable source/fixture scratch removed. No models or CUDA installed.')
           PY
   ltx-dependencies:
@@ -104,6 +107,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - &pillow-headers
+        name: Ensure JPEG, PNG and WebP headers for the patched Pillow build
+        run: |
+          if [[ ! -f /usr/include/jpeglib.h || ! -f /usr/include/zlib.h || ! -f /usr/include/webp/encode.h ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libwebp-dev
+          fi
       - name: Resolve LTX dependencies with CPU PyTorch wheels (no installation)
         run: |
           python - <<'PY'
@@ -114,6 +124,7 @@ jobs:
           import sys
           import tempfile
           from ltx_setup import DEPENDENCIES, TORCH_PACKAGES
+          from colab_setup import pillow_requirement
 
           # Explicit CPU builds prevent the resolver from fetching CUDA packages.
           # This validates Python 3.13/Linux dependencies, not GPU imports/inference.
@@ -126,10 +137,10 @@ jobs:
                                  TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE='1')
               report = scratch / 'report.json'
               subprocess.run([sys.executable, '-m', 'pip', 'install', '--dry-run',
-                  '--ignore-installed', '--only-binary=:all:', '--no-cache-dir',
+                  '--ignore-installed', '--only-binary=:all:', '--no-binary=pillow', '--no-cache-dir',
                   '--index-url', 'https://pypi.org/simple',
                   '--extra-index-url', 'https://download.pytorch.org/whl/cpu',
-                  '--report', str(report), *cpu_packages, *DEPENDENCIES], env=environment, check=True)
+                  '--report', str(report), *cpu_packages, pillow_requirement(), *DEPENDENCIES], env=environment, check=True)
               resolved = {item['metadata']['name'].lower().replace('_', '-'): item['metadata']['version']
                           for item in json.loads(report.read_text())['install']}
               assert all(resolved[name].endswith('+cpu') for name in ('torch', 'torchvision', 'torchaudio'))
@@ -146,6 +157,9 @@ jobs:
           import tempfile
           from ltx_assets import ensure_source
           from ltx_setup import DEPENDENCIES, TORCH_PACKAGES, setup_environment
+          from colab_setup import prepare_pillow, check_pillow
+
+          prepare_pillow(sys.executable)
 
           build_tool = next(pin for pin in DEPENDENCIES if pin.startswith('uv-build=='))
           subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '--no-deps',
@@ -184,6 +198,7 @@ jobs:
                   'assert not torch.cuda.is_available(); '
                   'print("Pinned LTX pipeline and FP8 policy imported on CPU")'],
                   env=environment, check=True)
+          check_pillow()
           print('Both pinned LTX wheels built/imported; disposable source/build files removed. No GPU packages or models installed.')
           PY
   waypoint-bootstrap:
@@ -238,12 +253,7 @@ jobs:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: requirements-test.txt
-      - name: Ensure JPEG, PNG and WebP headers for the patched Pillow build
-        run: |
-          if [[ ! -f /usr/include/jpeglib.h || ! -f /usr/include/zlib.h || ! -f /usr/include/webp/encode.h ]]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libwebp-dev
-          fi
+      - *pillow-headers
       - run: python -m pip install -r requirements-test.txt pip-audit==2.10.1 --extra-index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip check
       - run: python -m unittest discover -s tests -v

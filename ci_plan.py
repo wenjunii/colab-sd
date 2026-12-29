@@ -29,10 +29,11 @@ def plan_checks(paths, full=False):
     ltx = (shared or bool(paths & LTX_SHARED)
            or any(path.startswith('ltx_') and path.endswith('.py') for path in paths)
            or 'check_ltx_imports.py' in paths)
-    matrix = {'include': [stack for stack, enabled in zip(WINDOWS_STACKS, (krea, ltx)) if enabled]}
+    wheels = any(path.startswith('vendor/pillow/') and path.endswith('.whl') for path in paths)
+    matrix = {'include': [stack for stack, enabled in zip(WINDOWS_STACKS, (krea, ltx)) if enabled or wheels]}
     return {'cpu': full or any(not documentation_only(path) for path in paths),
             'waypoint': shared or 'tests/test_waypoint_setup.py' in paths,
-            'ltx': ltx, 'windows': krea or ltx, 'windows_matrix': matrix}
+            'ltx': ltx, 'windows': bool(matrix['include']), 'windows_matrix': matrix}
 
 
 def changed_paths(root=Path('.')):

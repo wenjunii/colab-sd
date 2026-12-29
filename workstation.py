@@ -15,7 +15,7 @@ import urllib.request
 import venv
 
 from colab_launcher import BridgeSession, TUNNEL_PROTOCOLS
-from colab_setup import CORE_DEPENDENCIES, UPSTREAM_REVISION, checkout_streamdiffusion
+from colab_setup import CORE_DEPENDENCIES, UPSTREAM_REVISION, checkout_streamdiffusion, prepare_pillow
 from bridge_protocol import OUTPUT_RESOLUTIONS, LTX_OUTPUT_RESOLUTIONS, LTX_FRAME_COUNTS
 from waypoint_setup import PROMPT_SEED_MODELS
 
@@ -100,14 +100,15 @@ def setup(runtime, cuda='cu130', torch_version=TORCH_VERSION, model_cache=None):
     upstream = runtime / 'StreamDiffusion'
     checkout_streamdiffusion(upstream)
     run_pip(python, 'install', '--upgrade', 'pip', 'setuptools>=84.1.0')
+    prepare_pillow(python)
     run_pip(python, 'install', f'torch=={torch_version}+{cuda}', 'torchvision',
             '--index-url', f'https://download.pytorch.org/whl/{cuda}')
     gpu_check(python, upstream)
     # Keep legacy model dependencies inside this environment. Do not install
     # xformers or the upstream CUDA 11/12 TensorRT extras over the CUDA wheel.
     run_pip(python, 'uninstall', '-y', 'peft')
-    dependencies = [dep for dep in CORE_DEPENDENCIES if dep not in ('opencv-python-headless', 'pillow')]
-    dependencies += ['numpy==1.26.4', 'opencv-python-headless==4.10.0.84', 'Pillow>=13,<14', 'filelock>=4.2.1']
+    dependencies = [dep for dep in CORE_DEPENDENCIES if dep != 'opencv-python-headless']
+    dependencies += ['numpy==1.26.4', 'opencv-python-headless==4.10.0.84', 'filelock>=4.2.1']
     run_pip(python, 'install', '-e', str(upstream), *dependencies)
     run_pip(python, 'check')
     subprocess.run([str(python), '-c',
