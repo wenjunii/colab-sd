@@ -58,6 +58,25 @@ class PillowRuntimeChecks(unittest.TestCase):
                 self.assertIn(setup.pillow_requirement(), installs[0])
                 self.assertIn('--force-reinstall', installs[0])
 
+    def test_ltx_rebuilds_without_stale_wheel_if_color_management_is_missing(self):
+        record = {'url': setup.PILLOW_URL, 'archive_info': {'hashes': {'sha256': setup.PILLOW_SHA256}}}
+        good = subprocess.CompletedProcess([], 0, stdout=json.dumps([setup.PILLOW_SNAPSHOT, json.dumps(record)]))
+        missing = subprocess.CompletedProcess([], 1, stderr="ImportError: _imagingcms")
+        with patch.object(sys, 'platform', 'linux'), patch.dict(sys.modules, {'google.colab': object()}), \
+                patch.object(Path, 'is_file', lambda path: path.name != 'lcms2.h'), \
+                patch.object(setup.shutil, 'which', return_value='/usr/bin/gcc'), \
+                patch.object(setup.subprocess, 'run', side_effect=[missing, None, None, None, good, good]) as run:
+            setup.prepare_pillow('target-python', require_cms=True)
+            setup.prepare_pillow('target-python', require_cms=True)
+        probe, update, headers, install, recheck, reuse = [c.args[0] for c in run.call_args_list]
+        self.assertIn('ImageCms.createProfile("sRGB")', probe[-1])
+        self.assertEqual(probe, recheck)
+        self.assertEqual(probe, reuse)
+        self.assertEqual(update[:2], ['apt-get', 'update'])
+        self.assertIn('liblcms2-dev', headers)
+        self.assertIn('--no-cache-dir', install)
+        self.assertIn('--config-settings=lcms=enable', install)
+
     def test_bad_installation_cannot_pass_setup_or_startup(self):
         with patch.object(setup.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
             with self.assertRaisesRegex(RuntimeError, 'verification failed after installation'):

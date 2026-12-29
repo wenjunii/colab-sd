@@ -96,13 +96,16 @@ def check_pillow():
                            'for the selected backend before starting the server.') from exc
 
 
-def prepare_pillow(python, environment=None):
+def prepare_pillow(python, environment=None, *, require_cms=False):
     """Check the target environment independently of the notebook kernel and setup marker."""
     executable = str(python)
+    # LTX creates an sRGB profile when importing its media decoder. Pillow can
+    # otherwise install successfully without building the Little CMS extension.
+    cms_probe = 'from PIL import ImageCms; ImageCms.createProfile("sRGB"); ' if require_cms else ''
     probe = [executable, '-I', '-B', '-c',
              'import importlib.metadata as m, json; '
              'd = m.distribution("Pillow"); '
-             'print(json.dumps([d.version, d.read_text("direct_url.json")]))']
+             f'{cms_probe}print(json.dumps([d.version, d.read_text("direct_url.json")]))']
 
     def ready():
         result = subprocess.run(probe, capture_output=True, text=True, env=environment)
@@ -119,13 +122,19 @@ def prepare_pillow(python, environment=None):
         return
     if sys.platform == 'linux' and 'google.colab' in sys.modules:
         # Colab VMs vary. Never install OS packages on a workstation.
-        headers = ('jpeglib.h', 'zlib.h', 'webp/encode.h')
+        headers = {'jpeglib.h': 'libjpeg-dev', 'zlib.h': 'zlib1g-dev', 'webp/encode.h': 'libwebp-dev'}
+        if require_cms:
+            headers['lcms2.h'] = 'liblcms2-dev'
         if not all((Path('/usr/include') / name).is_file() for name in headers) or not shutil.which('gcc'):
             subprocess.run(['apt-get', 'update', '-qq'], check=True)
             subprocess.run(['apt-get', 'install', '-y', '--no-install-recommends', 'build-essential',
-                            'libjpeg-dev', 'zlib1g-dev', 'libwebp-dev'], check=True)
+                            *headers.values()], check=True)
+    build_args = pip_cache_arguments()
+    if require_cms and sys.platform == 'linux':
+        # A cached wheel built before the headers were installed may lack CMS.
+        build_args = ['--no-cache-dir', '--config-settings=lcms=enable']
     print('Installing verified Pillow build for the selected Python environment.', flush=True)
-    subprocess.run([executable, '-m', 'pip', 'install', *pip_cache_arguments(), '--no-deps',
+    subprocess.run([executable, '-m', 'pip', 'install', *build_args, '--no-deps',
                     '--force-reinstall', '--index-url', 'https://pypi.org/simple', pillow_requirement()],
                    env=environment, check=True)
     if not ready():

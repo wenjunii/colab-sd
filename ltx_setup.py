@@ -78,7 +78,7 @@ def setup(root, install_tunnel=True, project_dir=None, check_port=True):
     marker = root / 'installed.json'
     reusable = not repaired and marker.is_file() and json.loads(marker.read_text()) == signature
     environment = setup_environment(python)
-    prepare_pillow(python, environment)
+    prepare_pillow(python, environment, require_cms=True)
     if not reusable:
         _run_stage('install CUDA PyTorch packages', [str(python), '-m', 'pip', 'install', *pip_cache_arguments(),
                         '--index-url', TORCH_INDEX, *TORCH_PACKAGES], environment)

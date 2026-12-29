@@ -238,6 +238,7 @@ class LTXChecks(unittest.TestCase):
                 run.reset_mock()
                 ltx_setup.setup(root)
                 self.assertEqual(pillow.call_count, 2)
+                self.assertTrue(all(c.kwargs['require_cms'] for c in pillow.call_args_list))
                 self.assertEqual(run.call_count, 2)  # pip check + import/GPU preflight; no reinstall
 
     def test_child_finds_venv_build_tool_without_changing_parent_path(self):

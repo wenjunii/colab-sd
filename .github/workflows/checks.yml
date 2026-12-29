@@ -61,7 +61,7 @@ jobs:
           installer = importlib.import_module(backend + '_setup')
           torch_packages = list(installer.TORCH_PACKAGES) if backend == 'ltx' else [installer.TORCH]
           environment = setup_environment(sys.executable)
-          prepare_pillow(sys.executable, environment)
+          prepare_pillow(sys.executable, environment, require_cms=backend == 'ltx')
           subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir',
               '--index-url', 'https://download.pytorch.org/whl/cpu',
               *[pin + '+cpu' for pin in torch_packages]], env=environment, check=True)
@@ -108,11 +108,11 @@ jobs:
         with:
           python-version: '3.13'
       - &pillow-headers
-        name: Ensure JPEG, PNG and WebP headers for the patched Pillow build
+        name: Ensure JPEG, PNG, WebP and Little CMS headers for the patched Pillow build
         run: |
-          if [[ ! -f /usr/include/jpeglib.h || ! -f /usr/include/zlib.h || ! -f /usr/include/webp/encode.h ]]; then
+          if [[ ! -f /usr/include/jpeglib.h || ! -f /usr/include/zlib.h || ! -f /usr/include/webp/encode.h || ! -f /usr/include/lcms2.h ]]; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libwebp-dev
+            sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libwebp-dev liblcms2-dev
           fi
       - name: Resolve LTX dependencies with CPU PyTorch wheels (no installation)
         run: |
@@ -159,7 +159,7 @@ jobs:
           from ltx_setup import DEPENDENCIES, TORCH_PACKAGES, setup_environment
           from colab_setup import prepare_pillow, check_pillow
 
-          prepare_pillow(sys.executable)
+          prepare_pillow(sys.executable, require_cms=True)
 
           build_tool = next(pin for pin in DEPENDENCIES if pin.startswith('uv-build=='))
           subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '--no-deps',

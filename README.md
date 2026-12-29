@@ -16,7 +16,7 @@ The [Pillow security fix](SECURITY.md#pillow-builds) applies to StreamDiffusion 
 
 - **Colab** — Open the updated notebook for your backend. Run Step 2 and all following cells again. On a new VM, start with Step 1. The first Linux build compiles Pillow and may need to install missing development headers in the VM. Keep your existing Drive folders.
 - **Windows** — Keep `vendor/pillow` with your checkout. The two verified wheels cover 64-bit CPython 3.11 and 3.13 without a compiler.
-- **Linux workstations** — Install a compiler, the matching Python headers, and JPEG, zlib and WebP development libraries. On Debian or Ubuntu the library packages are `libjpeg-dev zlib1g-dev libwebp-dev`. Workstation setup leaves system packages alone.
+- **Linux workstations** — Install a compiler, the matching Python headers, and JPEG, zlib and WebP development libraries. On Debian or Ubuntu the library packages are `libjpeg-dev zlib1g-dev libwebp-dev`. **LTX also needs `liblcms2-dev`** for color management. Workstation setup leaves system packages alone.
 
 On each workstation rerun the setup command for each backend you use. Keep your existing setup flags, including any custom `--runtime`, model cache, CUDA selection or Waypoint prompt seeds. Replace `py -3.11` and `py -3.13` with `python3.11` and `python3.13` on Linux.
 
