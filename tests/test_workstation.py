@@ -64,9 +64,11 @@ class WorkstationChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name, patch('workstation.check_platform'), \
                 patch('workstation.shutil.which', return_value='git'), patch('workstation.venv.EnvBuilder'), \
                 patch('workstation.checkout_streamdiffusion') as checkout, \
+                patch('workstation.prepare_pillow') as pillow, \
                 patch('workstation.subprocess.run'), patch('workstation.gpu_check'), \
                 patch('workstation.run_pip') as pip, patch('builtins.print'):
             workstation.setup(name)
+            pillow.assert_called_once_with(workstation.runtime_python(name))
             checkout.assert_called_once_with(Path(name).resolve() / 'StreamDiffusion')
             for call in pip.call_args_list:
                 self.assertEqual(call.args[0], workstation.runtime_python(name))

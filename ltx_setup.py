@@ -10,14 +10,14 @@ import urllib.request
 from waypoint_setup import ensure_environment
 from krea_setup import require_unused_port
 from ltx_assets import CODE_REVISION, CODE_SHA256, ensure_source
-from colab_setup import pip_cache_arguments
+from colab_setup import PILLOW_PIN, pip_cache_arguments, prepare_pillow
 
 TORCH_INDEX = 'https://download.pytorch.org/whl/cu130'
 TORCH_PACKAGES = ('torch==2.11.0', 'torchvision==0.26.0', 'torchaudio==2.11.0')
 DEPENDENCIES = ('transformers==5.14.1', 'huggingface-hub==1.33.0', 'accelerate==1.12.0',
                 'safetensors==0.8.0', 'einops==0.8.2', 'colour-science==0.4.7',
                 'scipy==1.17.1', 'av==17.1.0', 'aiortc==1.17.2', 'openimageio==3.2.2.0',
-                'cloudpickle==3.1.2', 'uv-build==0.9.30', 'pillow==13.0.0',
+                'cloudpickle==3.1.2', 'uv-build==0.9.30', PILLOW_PIN,
                 'fastapi==0.162.0', 'uvicorn==0.49.0', 'websockets==16.0',
                 'opencv-python-headless==4.13.0.92')
 
@@ -78,6 +78,7 @@ def setup(root, install_tunnel=True, project_dir=None, check_port=True):
     marker = root / 'installed.json'
     reusable = not repaired and marker.is_file() and json.loads(marker.read_text()) == signature
     environment = setup_environment(python)
+    prepare_pillow(python, environment, require_cms=True)
     if not reusable:
         _run_stage('install CUDA PyTorch packages', [str(python), '-m', 'pip', 'install', *pip_cache_arguments(),
                         '--index-url', TORCH_INDEX, *TORCH_PACKAGES], environment)

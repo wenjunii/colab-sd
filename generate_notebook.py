@@ -29,6 +29,11 @@ Saved notebook copies do not update automatically. Open the current repository
 notebook, or replace **both setup and launch/helper cells** before rerunning them.
 Keep existing Drive folders; no cache deletion or runtime reset is required.
 
+**Pillow security update** — Stop the previous bridge and rerun Step 2 and the
+following cells. Step 2 verifies the selected Python environment and builds
+patched Pillow when needed. It can install missing build headers on the Colab VM.
+The server checks the installed build before loading any model weights.
+
 ## Video transport and quality
 The launcher prints the TouchDesigner WebSocket address after the Cloudflare URL
 passes a health check against this server. If the check times out, see

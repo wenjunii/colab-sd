@@ -205,10 +205,12 @@ class ModernWorkstationChecks(unittest.TestCase):
                     patch.object(installer.platform, 'machine', return_value='AMD64'), \
                     patch.object(installer, 'require_unused_port') as port, \
                     patch.object(installer, 'ensure_environment', return_value=(python, False)), \
+                    patch.object(installer, 'prepare_pillow') as pillow, \
                     patch.object(installer.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='')), \
                     patch.object(installer.urllib.request, 'urlretrieve') as download, \
                     patch.object(ltx_setup, 'ensure_source', return_value=root / 'source'), patch('builtins.print'):
                 result = installer.setup(root, install_tunnel=False, project_dir=workstation.PROJECT, check_port=False)
+                self.assertEqual(pillow.call_args.args[0], python)
                 self.assertEqual(result, (python, None))
                 port.assert_not_called()
                 download.assert_not_called()

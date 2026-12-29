@@ -8,14 +8,20 @@ import tempfile
 import urllib.request
 
 from colab_setup import UPSTREAM_REVISION
+from waypoint_setup import DEPENDENCIES as WAYPOINT_DEPENDENCIES, SEED_DEPENDENCIES
 
 PROJECT = Path(__file__).resolve().parent
 PACKAGES = ('diffusers==0.24.0', 'transformers==4.39.3', 'huggingface-hub==0.25.2',
             'accelerate==0.30.1', 'tokenizers==0.15.2', 'scipy==1.17.1',
             'psutil==7.2.2', 'importlib-metadata==10.1.0', 'zipp==3.23.1', 'requests==2.34.2')
-WAYPOINT_PACKAGES = ('diffusers==0.39.0', 'huggingface-hub==1.7.2', 'accelerate==1.12.0',
-                     'peft==0.21.2', 'scipy==1.17.1', 'psutil==7.2.2',
-                     'importlib-metadata==10.1.0', 'zipp==3.23.1', 'requests==2.34.2')
+# Waypoint's Hub 1.x must use its own Transformers and tokenizer versions.
+# Install only these CPU dependencies in the disposable probe directory.
+WAYPOINT_PACKAGES = (
+    *SEED_DEPENDENCIES,
+    *(pin for pin in WAYPOINT_DEPENDENCIES if pin.startswith(('transformers==', 'huggingface-hub=='))),
+    'tokenizers==0.22.2', 'kernels==0.12.3', 'accelerate==1.12.0', 'peft==0.21.2', 'scipy==1.17.1',
+    'psutil==7.2.2', 'importlib-metadata==10.1.0', 'zipp==3.23.1', 'requests==2.34.2',
+)
 
 
 def tiny_xl_pipeline():
@@ -129,10 +135,10 @@ def main(waypoint=False):
                     (package / name).write_bytes(response.read())
         env = {key: value for key, value in os.environ.items() if not key.startswith('PIP_')}
         env.update(PYTHONPATH=os.pathsep.join(map(str, (packages, PROJECT, source))), PYTHONDONTWRITEBYTECODE='1',
-                   PIP_CONFIG_FILE=os.devnull, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
+                   PIP_CONFIG_FILE=os.devnull, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', USE_HUB_KERNELS='0',
                    HF_HUB_CACHE=str(scratch / 'hub'), HF_MODULES_CACHE=str(scratch / 'modules'),
                    TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch))
-        subprocess.run([sys.executable, '-B', '-m', 'pip', 'install', '--no-deps', '--no-cache-dir',
+        subprocess.run([sys.executable, '-B', '-m', 'pip', 'install', '--no-compile', '--no-deps', '--no-cache-dir',
                         '--only-binary=:all:', '--index-url', 'https://pypi.org/simple', '--target', str(packages),
                         *(WAYPOINT_PACKAGES if waypoint else PACKAGES)], env=env, check=True, timeout=180)
         subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--probe-waypoint' if waypoint else '--probe'],

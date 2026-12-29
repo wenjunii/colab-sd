@@ -179,8 +179,10 @@ class WaypointWorkstationChecks(unittest.TestCase):
     def test_waypoint_setup_can_skip_tunnel_download_for_lan(self):
         self.runtime.mkdir()
         with patch.object(waypoint_setup, 'ensure_environment', return_value=(Path('/isolated/python'), False)), \
+             patch.object(waypoint_setup, 'prepare_pillow') as pillow, \
                 patch.object(waypoint_setup.subprocess, 'run'), patch.object(waypoint_setup.urllib.request, 'urlretrieve') as download:
             python, binary = waypoint_setup.setup(self.runtime, prompt_seeds=True, install_tunnel=False)
+        pillow.assert_called_once_with(python)
         self.assertEqual(python, Path('/isolated/python'))
         self.assertIsNone(binary)
         download.assert_not_called()

@@ -147,9 +147,11 @@ class ModelCacheChecks(unittest.TestCase):
             with patch.object(colab_setup.platform, 'system', return_value='Linux'), \
                     patch.object(colab_setup, 'configure_model_cache'), \
                     patch.object(colab_setup, 'checkout_streamdiffusion'), \
+                    patch.object(colab_setup, 'prepare_pillow') as pillow, \
                     patch.object(colab_setup.subprocess, 'run') as run, \
                     patch.object(colab_setup, 'core_packages_ready', return_value=True) as ready:
                 colab_setup.setup_environment(runtime)
+                pillow.assert_called_once_with(sys.executable)
                 first = sum('pip' in call.args[0] for call in run.call_args_list)
                 self.assertEqual(first, 2)
                 run.reset_mock()
@@ -260,9 +262,11 @@ class ModelCacheChecks(unittest.TestCase):
                 options['check_port'] = False
             with self.subTest(installer=installer.__name__), \
                     patch.object(installer, 'ensure_environment', return_value=(python, False)), \
+                    patch.object(installer, 'prepare_pillow') as pillow, \
                     patch.object(installer.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='')) as run, \
                     patch.object(ltx_setup, 'ensure_source', return_value=runtime / 'source'):
                 installer.setup(runtime, **options)
+                self.assertEqual(pillow.call_args.args[0], python)
                 installs = [call.args[0] for call in run.call_args_list
                             if 'install' in call.args[0] and '--no-build-isolation' not in call.args[0]]
                 self.assertTrue(installs)

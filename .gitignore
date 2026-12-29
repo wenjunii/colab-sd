@@ -2,6 +2,9 @@
 *.toe.bkp*
 *.tox.bkp*
 
+# Keep per-checkout Codex settings local, including in fresh clones.
+/.codex/config.toml
+
 # Python cache
 __pycache__/
 *.py[cod]

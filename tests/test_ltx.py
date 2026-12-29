@@ -224,6 +224,7 @@ class LTXChecks(unittest.TestCase):
                     patch.object(ltx_setup, 'require_unused_port'), \
                     patch.object(ltx_setup, 'ensure_source', return_value=root / 'source'), \
                     patch.object(ltx_setup, 'ensure_environment', return_value=(root / 'venv/bin/python', False)), \
+                    patch.object(ltx_setup, 'prepare_pillow') as pillow, \
                     patch.object(ltx_setup.subprocess, 'run',
                                  return_value=subprocess.CompletedProcess([], 0, stdout='')) as run, \
                     patch.dict(os.environ, {'HF_TOKEN': 'test-only-placeholder'}):
@@ -236,6 +237,8 @@ class LTXChecks(unittest.TestCase):
                 self.assertNotIn('test-only-placeholder', (root / 'installed.json').read_text())
                 run.reset_mock()
                 ltx_setup.setup(root)
+                self.assertEqual(pillow.call_count, 2)
+                self.assertTrue(all(c.kwargs['require_cms'] for c in pillow.call_args_list))
                 self.assertEqual(run.call_count, 2)  # pip check + import/GPU preflight; no reinstall
 
     def test_child_finds_venv_build_tool_without_changing_parent_path(self):
@@ -267,6 +270,7 @@ class LTXChecks(unittest.TestCase):
                     patch.object(ltx_setup, 'require_unused_port'), \
                     patch.object(ltx_setup, 'ensure_source', return_value=root / 'source'), \
                     patch.object(ltx_setup, 'ensure_environment', return_value=(root / 'venv/bin/python', False)), \
+                    patch.object(ltx_setup, 'prepare_pillow') as pillow, \
                     patch.object(ltx_setup.subprocess, 'run', side_effect=[
                         subprocess.CompletedProcess([], 0, stdout='Torch already installed'), failure]) as run, \
                     patch.dict(os.environ, {'HF_TOKEN': 'test-only-placeholder'}), \

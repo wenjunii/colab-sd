@@ -16,11 +16,24 @@ class SyncError(RuntimeError):
 
 
 def run_cmd(command, root=PROJECT_DIR, check=True, env=None):
+    # Pass the environment explicitly so empty GIT_CONFIG_VALUE_* entries
+    # survive a Windows subprocess launch after an environment update.
+    if env is None:
+        env = os.environ.copy()
     result = subprocess.run(command, cwd=root, capture_output=True, text=True,
                             encoding='utf-8', errors='replace', env=env)
     if check and result.returncode:
         raise SyncError(f'{shlex.join(str(part) for part in command)} failed:\n{result.stderr.strip() or result.stdout.strip()}')
     return result
+
+
+def check_index(root, env=None):
+    # A force-added config bypasses .gitignore. Leave the user's index intact.
+    local_config = run_cmd(['git', 'ls-files', '--cached', '--', ':(top,icase,literal).codex/config.toml'],
+                           root, env=env)
+    if local_config.stdout.strip():
+        raise SyncError('Local .codex/config.toml is in the Git index. Unstage it before syncing.')
+    run_cmd(['git', 'diff', '--cached', '--check'], root, env=env)
 
 
 def build_and_check(root=PROJECT_DIR):
@@ -34,6 +47,7 @@ def build_and_check(root=PROJECT_DIR):
         environment = os.environ.copy()
         environment.update(TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch),
                            PYTHONDONTWRITEBYTECODE='1')
+        check_index(root, environment)
         for script in ('build_clean_toe.py', 'generate_notebook.py'):
             result = run_cmd([sys.executable, str(root / script)], root, env=environment)
             if result.stdout.strip():
@@ -56,11 +70,11 @@ def sync(message, root=PROJECT_DIR, check_only=False, dry_run=False, merge=False
         raise SyncError('--admin requires --merge')
     if dry_run:
         print(f'Operate on this checkout only: {root}. Shared TD/MCP services are not managed.')
-        print('Dry run: build both TouchDesigner archives with native WebRTC; regenerate all four Colab notebooks; run tests and notebook checks.')
+        print('Dry run: check staged files, build both TouchDesigner archives with native WebRTC, regenerate all four Colab notebooks and run tests and notebook checks.')
         print('Use private build/test scratch and remove only that run\'s temporary files when checks finish.')
         if not check_only:
-            print('Then stage changes, commit the supplied message as one argument, and push the current branch.')
-            print('If main is protected, create a codex/sync-* branch and a pull request.')
+            print('Then stage all changes, recheck the index, commit the supplied message as one argument and push the current branch.')
+            print('If main is protected, create a codex/sync-* branch and a draft pull request unless merging.')
             print('Merge the PR only when --merge is specified; bypass protection only with --admin too.')
         return None
     if pr_body_file is not None:
@@ -80,6 +94,7 @@ def sync(message, root=PROJECT_DIR, check_only=False, dry_run=False, merge=False
     status = run_cmd(['git', 'status', '--porcelain'], root).stdout.strip()
     if status:
         run_cmd(['git', 'add', '--all'], root)
+        check_index(root)
         staged = run_cmd(['git', 'diff', '--cached', '--quiet'], root, check=False)
         if staged.returncode not in (0, 1):
             raise SyncError(staged.stderr or 'Could not inspect staged changes')
@@ -104,8 +119,11 @@ def sync(message, root=PROJECT_DIR, check_only=False, dry_run=False, merge=False
         body_path.write_text(pr_body if pr_body is not None else
                              message + '\n\nValidation: rebuilt .toe/.tox with native WebRTC, regenerated the StreamDiffusion, Waypoint, Krea and LTX Colab notebooks, and passed the project checks (including CPU WebRTC negotiation/decoding/fallback).\n',
                              encoding='utf-8')
-        created = run_cmd(['gh', 'pr', 'create', '--title', message, '--body-file', str(body_path),
-                           '--base', 'main', '--head', sync_branch], root)
+        create = ['gh', 'pr', 'create', '--title', message, '--body-file', str(body_path),
+                  '--base', 'main', '--head', sync_branch]
+        if not merge:
+            create.append('--draft')
+        created = run_cmd(create, root)
     url = created.stdout.strip()
     if not url.startswith('https://'):
         raise SyncError('PR creation did not return a valid URL. The sync branch is preserved.')

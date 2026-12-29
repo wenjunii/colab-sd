@@ -2,13 +2,25 @@
 
 ## CPU checks
 
-`requirements-test.txt` is used by GitHub Actions and the offline model stand-ins. It uses Torch 2.13.0 and Transformers 5.10.1 to address the 27 Dependabot alerts reported against the previous Torch 2.5.1 and Transformers 4.39.3 pins. Transformers 5.10.1 requires Hugging Face Hub >=1.5,<2; keeping the old Hub 0.25.2 pin prevents installation. FastAPI is upgraded with its compatible Starlette dependency as well. The wider installed-package audit also requires Pillow >=13, filelock >=4.2.1, and setuptools >=84.1.0. Patched Pillow and filelock require Python 3.11, which is now the development and CI baseline.
+`requirements-test.txt` is used by GitHub Actions and the offline model stand-ins. The Python 3.11 CPU environment pairs Torch 2.13.0 with Transformers 5.25.0 and Hugging Face Hub 2.8.0. Transformers 5.25.0 addresses [GHSA-p9cj-vqc4-6qf6](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6) in the Transformers serving command and requires Hub >=2.4,<3. The CPU dependency floors also include Pillow >=13, filelock >=4.2.1 and setuptools >=84.1.0.
+
+The CPU inventory audit excludes the separate GPU environments and the temporary compatibility checks. StreamDiffusion, Waypoint and Krea probes import their existing runtime versions in disposable directories. The Waypoint and Krea probes pair Transformers 5.10.1 with Tokenizers 0.22.2 and the corresponding Hub 1.x package. They use the compatible `kernels==0.12.3` API with Hub kernel downloads disabled. The probes use local fixtures and pinned assets and do not launch the Transformers serving command. The CPU upgrade leaves the Colab and workstation runtime pins unchanged.
 
 The workflow installs these requirements with the official PyTorch CPU wheel index in one resolver transaction, runs `pip check` before the tests, and audits the installed environment with `audit_dependencies.py` and `pip-audit`. Future Torch updates therefore also update the wheel selected by CI, without a second version pin in the workflow. The audit reports newly published vulnerabilities as CI failures instead of suppressing alerts.
 
 `pip-audit` cannot look up Torch's local `+cpu` version on PyPI. The audit helper therefore creates an exact inventory of the installed packages, maps only the official Torch `+cpu` build to its base release, and audits that inventory without resolving or installing packages again. Other local builds are rejected. Skipped or missing audit results fail the check so an unaudited package cannot silently pass.
 
-To audit the installed development environment:
+### Pillow builds
+
+All four Colab and workstation installers and the CPU checks use Pillow `13.1.0.dev0` with the [ImageMath fix for CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9). Linux builds from [upstream commit f1d7ae1](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08) ([MIT-CMU](https://github.com/python-pillow/Pillow/blob/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08/LICENSE)). Windows uses the [bundled CPython 3.11 and 3.13 wheels](vendor/pillow/README.md) from Pillow's later build at `83ce0fe3c6169cf12a3571c84960f2cf5129e8b0`.
+
+Pip verifies the archive or wheel SHA-256 during installation. Because multiple builds share a development version, the installers, server startup and CPU audit also check the recorded source and SHA-256 in pip's `direct_url.json`. The Linux archive URL must match exactly. Windows requires a local wheel with the expected filename and digest for its interpreter. Setup checks the target interpreter even when a previous setup marker matches. Missing or mismatched records trigger a Pillow reinstall during setup and stop server startup before model loading.
+
+PyPI has no release record for these builds. The CPU audit uses [pip-audit's OSV service](https://github.com/pypa/pip-audit#usage) for this version only. OSV checks the declared package version. The artifact pins identify the exact builds. Published packages still use PyPI. Missing results, advisory findings and service errors fail the job. No advisory ID is ignored.
+
+Existing environments retain their installed version until setup runs again. Update each backend separately. Once a patched stable wheel is available and tested, switch the shared pin and CPU requirements together, remove the bundled wheels and snapshot verification, and return Pillow to the standard PyPI audit.
+
+To audit the installed development environment, run the following commands.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install pip-audit==2.10.1
@@ -81,7 +93,7 @@ Fast also applies PyTorch's Conv3d-only VAE weight memory-format conversion; dim
 
 ## Workstation access
 
-`workstation.py setup` creates its own environment rather than modifying system Python. It reuses the same legacy model dependency pins listed above, with a selected CUDA Torch wheel and patched Pillow/filelock/setuptools. The CPU dependency audit does not establish security of this GPU environment.
+`workstation.py setup` creates its own environment with the legacy model dependency pins listed above, a selected CUDA Torch wheel and separate Pillow, filelock and setuptools requirements. The CPU dependency audit does not cover this GPU environment.
 
 `setup --backend waypoint` instead uses `.workstation-waypoint` and the same pinned Waypoint installer/adapter as Colab. The two backend environments cannot be reused as one another's setup target. An incomplete install is marked not ready, and launch verifies the backend/runtime revision and dependency signature before GPU startup. Optional `--prompt-seeds` is recorded at setup and controls the child's seed-generator feature flag; it does not install the legacy SD-Turbo application stack. `--prompt-seed-model` accepts only the two fixed models, persists at setup or overrides the child at start, and requires prompt seeds to be enabled. The dependency and model-license limitations in the Waypoint section still apply, including SD-Turbo/SDXL-Turbo's separate commercial-use terms for optional prompt seeds. Native workstation Waypoint GPU inference remains unverified.
 
