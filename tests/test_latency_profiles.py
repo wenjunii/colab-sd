@@ -16,6 +16,33 @@ from test_streaming import FakeWebSocket, until, Par
 
 
 class LatencyChecks(unittest.IsolatedAsyncioTestCase):
+    async def test_cumulative_ack_refills_only_the_displayed_part_of_the_window(self):
+        ws = FakeWebSocket()
+        ws.incoming.put_nowait({'text': '{"type":"client_options","frame_ack":true,"frame_window":3}'})
+        with patch.multiple(server, pipeline_ready=True, current_mode='txt2img', active_client=None,
+                            access_token='', max_stream_fps=120), \
+                patch.object(server, 'process_frame', return_value=(b'jpeg', 1, 2)) as process, \
+                patch.object(server, 'get_gpu_telemetry', return_value=('--', '--')):
+            task = asyncio.create_task(server.websocket_stream_endpoint(ws))
+            try:
+                await until(lambda: len(ws.binary) == 3)
+                self.assertIs(ws.text[0]['cumulative_frame_ack'], True)
+                ack = {'type': 'frame_ack', 'through_frame_id': ws.binary[1][0]}
+                ws.incoming.put_nowait({'text': json.dumps(ack)})
+                await until(lambda: len(ws.binary) >= 5)
+                # A late duplicate must not unlock the three newer frames.
+                ws.incoming.put_nowait({'text': json.dumps(ack)})
+                ws.incoming.put_nowait({'text': '{"type":"ping","sent_at":42}'})
+                await until(lambda: any(item.get('type') == 'pong' for item in ws.text))
+                await asyncio.sleep(.06)
+                self.assertEqual(process.call_count, 5)
+                ack['through_frame_id'] = ws.binary[-1][0]
+                ws.incoming.put_nowait({'text': json.dumps(ack)})
+                await until(lambda: len(ws.binary) == 8)
+            finally:
+                await ws.close()
+                await asyncio.wait_for(task, 2)
+
     async def test_img2img_fps_limit_keeps_the_latest_pending_input(self):
         ws = FakeWebSocket()
         starts = []

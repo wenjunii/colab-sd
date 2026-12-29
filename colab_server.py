@@ -89,7 +89,7 @@ from webrtc_transport import WebRTCOutput, available as webrtc_available
 from bridge_protocol import (OUTPUT_RESOLUTIONS, PROTOCOL_VERSION, OUTPUT_CHUNK_BYTES,
                              MAX_INPUT_FRAME_BYTES, VIDEO_QUALITY_LIMITS, FrameAssembler,
                              UPLOAD_ID_PREFIX, UPLOAD_ID_BYTES, UPLOAD_ID_HEADER_SIZE,
-                             resolution, validate_controls, video_byte_budget)
+                             acknowledge_frame, resolution, validate_controls, video_byte_budget)
 
 # Disable autograd globally for fast inference
 torch.set_grad_enabled(False)
@@ -1144,6 +1144,7 @@ async def websocket_stream_endpoint(websocket: WebSocket):
             "protocol": PROTOCOL_VERSION, "ready": pipeline_ready,
             "vram": vram, "temp": temp,
             'resolution_locked': resolution_locked(), 'latency_probe': True, 'frame_ack': True,
+            'cumulative_frame_ack': True,
             'upload_id_echo': not (is_world_backend or is_krea_backend or is_ltx_backend),
             'max_stream_fps': max_stream_fps,
             'video_quality_profiles': list(VIDEO_QUALITY_LIMITS),
@@ -1219,21 +1220,19 @@ async def websocket_stream_endpoint(websocket: WebSocket):
                         if rtc is not None and data.get('session') == rtc.session:
                             await rtc.fail('WebRTC receiver unavailable; using WebSocket video')
                     elif data.get('type') == 'frame_ack':
-                        frame_id = data.get('frame_id')
-                        if isinstance(frame_id, int) and not isinstance(frame_id, bool):
-                            sent = outstanding_frames.pop(frame_id, None)
-                            if sent is not None:
-                                if waiting_for_recovery_ack:
-                                    logger.info('Recovery frame acknowledged. Restoring the video buffer to %d.', frame_window)
-                                waiting_for_recovery_ack = False
-                                last_ack_at = time.perf_counter()
-                                frame_credit.set()
-                                latest_stats['delivery_ms'] = round((last_ack_at - sent) * 1000, 1)
-                                for name in ('display_ms', 'client_frame_ms'):
-                                    value = data.get(name)
-                                    if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                                            and 0 <= value <= 60000 and np.isfinite(value)):
-                                        latest_stats[name] = round(value, 1)
+                        sent = acknowledge_frame(outstanding_frames, data)
+                        if sent is not None:
+                            if waiting_for_recovery_ack:
+                                logger.info('Recovery frame acknowledged. Restoring the video buffer to %d.', frame_window)
+                            waiting_for_recovery_ack = False
+                            last_ack_at = time.perf_counter()
+                            frame_credit.set()
+                            latest_stats['delivery_ms'] = round((last_ack_at - sent) * 1000, 1)
+                            for name in ('display_ms', 'client_frame_ms'):
+                                value = data.get(name)
+                                if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                                        and 0 <= value <= 60000 and np.isfinite(value)):
+                                    latest_stats[name] = round(value, 1)
                     elif data.get("type") == "control" or any(
                         key in data for key in ("prompt", "prompt_a", "mode", "seed", "strength", "blend")
                     ):
