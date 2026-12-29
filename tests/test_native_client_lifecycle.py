@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 import build_clean_toe as builder
+from bridge_protocol import acknowledge_frame
 from test_streaming import Par
 
 
@@ -19,12 +20,94 @@ class NativeLifecycleChecks(unittest.TestCase):
         exec(builder.WEBSOCKET_CODE, namespace)
         return storage, component, ws, namespace
 
-    def welcome(self, namespace, ws):
+    def welcome(self, namespace, ws, **capabilities):
         namespace['onReceiveText'](ws, 0, json.dumps({'type': 'welcome', 'protocol': 1, 'ready': True,
                                                     'width': 1024, 'height': 768, 'mode': 'txt2img',
-                                                    'frame_ack': True, 'resolution_locked': True}))
+                                                    'frame_ack': True, 'resolution_locked': True, **capabilities}))
         namespace['onReceiveText'](ws, 0, json.dumps({'type': 'configured', 'ready': True,
                                                     'width': 1024, 'height': 768, 'mode': 'txt2img'}))
+
+    def display_client(self, **capabilities):
+        storage, component, ws, callbacks = self.make_client()
+        self.welcome(callbacks, ws, **capabilities)
+        storage['last_ping_time'] = callbacks['time'].perf_counter()
+        ws.sendText.reset_mock()
+        receiver = SimpleNamespace(cook=Mock())
+        runner = {'parent': lambda: component, 'op': {'websocket1': ws, 'script_receiver': receiver}.get}
+        exec(builder.EXEC_SEND_FRAME_CODE, runner)
+        return storage, ws, callbacks, runner['onFrameStart'], receiver
+
+    def test_six_frame_burst_cooks_once_and_sends_one_ack_after_wrap(self):
+        storage, ws, callbacks, tick, receiver = self.display_client(cumulative_frame_ack=True)
+        for frame_id in (251, 252, 253, 254, 255, 0):
+            callbacks['onReceiveBinary'](ws, bytes([frame_id, 0, 1]) + b'jpeg')
+        callbacks['onConnect'](ws)
+        ws.sendText.assert_not_called()
+        self.assertEqual(storage['pending_frame_acks'], [0])
+        tick(1)
+        receiver.cook.assert_called_once_with(force=True)
+        ws.sendText.assert_called_once()
+        ack = json.loads(ws.sendText.call_args.args[0])
+        self.assertEqual((ack['type'], ack['through_frame_id']), ('frame_ack', 0))
+        self.assertNotIn('frame_id', ack)
+        self.assertFalse(storage['retry_frame_acks'])
+
+    def test_failed_display_ack_retries_without_another_frame_or_cook(self):
+        storage, ws, callbacks, tick, receiver = self.display_client(cumulative_frame_ack=True)
+        ws.sendText.side_effect = [OSError('socket busy'), -1, 90]
+        callbacks['onReceiveBinary'](ws, bytes([7, 0, 1]) + b'jpeg')
+        for frame in range(4):
+            tick(frame)
+        receiver.cook.assert_called_once()
+        self.assertEqual(ws.sendText.call_count, 3)
+        self.assertEqual(len({call.args[0] for call in ws.sendText.call_args_list}), 1)
+        self.assertEqual(storage['retry_frame_acks'], [])
+
+    def test_partial_frame_keeps_its_slot_until_complete_and_displayed(self):
+        storage, ws, callbacks, tick, receiver = self.display_client(cumulative_frame_ack=True)
+        outstanding = {254: 1.0, 255: 2.0, 0: 3.0}
+        receive = callbacks['onReceiveBinary']
+        receive(ws, bytes([254, 0, 1]) + b'first')
+        receive(ws, bytes([255, 0, 1]) + b'second')
+        receive(ws, bytes([0, 0, 2]) + b'thi')
+        tick(1)
+        self.assertEqual(storage['last_frame_bytes'], b'second')
+        self.assertEqual(acknowledge_frame(outstanding, json.loads(ws.sendText.call_args.args[0])), 2.0)
+        self.assertEqual(outstanding, {0: 3.0})
+        receive(ws, bytes([0, 1, 2]) + b'rd')
+        ws.sendText.assert_called_once()
+        tick(2)
+        self.assertEqual(storage['last_frame_bytes'], b'third')
+        self.assertEqual(acknowledge_frame(outstanding, json.loads(ws.sendText.call_args.args[0])), 3.0)
+        self.assertFalse(outstanding)
+        self.assertEqual(receiver.cook.call_count, 2)
+
+    def test_newer_display_supersedes_failed_ack_and_disconnect_discards_retries(self):
+        storage, ws, callbacks, tick, _ = self.display_client(cumulative_frame_ack=True)
+        ws.sendText.return_value = -1
+        for frame_id in (1, 2):
+            callbacks['onReceiveBinary'](ws, bytes([frame_id, 0, 1]) + b'jpeg')
+            tick(frame_id)
+            self.assertEqual(len(storage['retry_frame_acks']), 1)
+            self.assertEqual(json.loads(storage['retry_frame_acks'][0])['through_frame_id'], frame_id)
+        callbacks['onDisconnect'](ws)
+        self.assertFalse(storage['cumulative_frame_ack'])
+        self.assertFalse(storage['retry_frame_acks'])
+        tick(3)
+        self.assertEqual(ws.sendText.call_count, 2)
+
+    def test_legacy_server_gets_individual_acks_and_only_unsent_messages_retry(self):
+        storage, ws, callbacks, tick, receiver = self.display_client()
+        ws.sendText.side_effect = [80, -1, 80, 80]
+        for frame_id in (4, 5, 6):
+            callbacks['onReceiveBinary'](ws, bytes([frame_id, 0, 1]) + b'jpeg')
+        tick(1)
+        self.assertEqual(len(storage['retry_frame_acks']), 2)
+        tick(2)
+        acks = [json.loads(call.args[0]) for call in ws.sendText.call_args_list]
+        self.assertEqual([ack['frame_id'] for ack in acks], [4, 5, 5, 6])
+        self.assertTrue(all('through_frame_id' not in ack for ack in acks))
+        receiver.cook.assert_called_once()
 
     def test_native_welcome_before_connect_preserves_handshake_and_pending_acknowledgements(self):
         storage, component, ws, namespace = self.make_client()

@@ -130,6 +130,12 @@ last_error = None
 current_chunk_count = 0
 frame_started = 0.0
 
+def reset_display_acks():
+    parent().store('frame_ack_supported', False)
+    parent().store('cumulative_frame_ack', False)
+    parent().store('pending_frame_acks', [])
+    parent().store('retry_frame_acks', [])
+
 def reset_uploads():
     parent().store('upload_send_times', {})
     parent().store('upload_rtt', 0.0)
@@ -154,8 +160,7 @@ def onConnect(dat):
         reset_uploads()
         parent().store('server_ready', False)
         parent().store('handshake_complete', False)
-        parent().store('frame_ack_supported', False)
-        parent().store('pending_frame_acks', [])
+        reset_display_acks()
         parent().store('last_ping_time', 0.0)
     parent().store('connected', True)
     parent().store('last_frame_receive', time.perf_counter())
@@ -175,8 +180,7 @@ def onDisconnect(dat):
     parent().store('handshake_complete', False)
     parent().store('world_phase', None)
     parent().store('world_status', '')
-    parent().store('frame_ack_supported', False)
-    parent().store('pending_frame_acks', [])
+    reset_display_acks()
     parent().store('upload_id_echo', False)
     parent().store('upload_min_period', 0.0)
     reset_uploads()
@@ -317,7 +321,9 @@ def onReceiveText(dat, rowIndex, message):
         if msg_type == 'welcome':
             parent().store('connected', True)
             parent().store('handshake_complete', True)
+            reset_display_acks()
             parent().store('frame_ack_supported', bool(data.get('frame_ack', False)))
+            parent().store('cumulative_frame_ack', data.get('cumulative_frame_ack') is True)
             parent().store('upload_id_echo', data.get('upload_id_echo') is True)
             fps = data.get('max_stream_fps')
             paced = (data.get('upload_id_echo') is True and data.get('frame_ack') is True
@@ -495,7 +501,9 @@ def onReceiveBinary(dat, contents):
         parent().store('last_frame_bytes', assembled)
         parent().store('display_pending', True)
         if parent().fetch('frame_ack_supported', False):
-            pending = list(parent().fetch('pending_frame_acks', []))
+            pending = []
+            if not parent().fetch('cumulative_frame_ack', False):
+                pending = list(parent().fetch('pending_frame_acks', []))
             pending.append(frame_id)
             parent().store('pending_frame_acks', pending[-6:])
         parent().store('last_frame_receive', time.perf_counter())
@@ -819,6 +827,37 @@ def upload_due(now):
     return elapsed + 1e-6 >= processing and (
         parent().fetch('can_send', False) or elapsed >= rtt / window)
 
+def send_display_acks(display_ms, client_frame_ms):
+    # Only cooked frames can grant credit. Keep failed messages separately so
+    # the next timeline tick can retry without cooking the same image again.
+    messages = parent().fetch('retry_frame_acks', [])
+    if display_ms is not None:
+        pending = parent().fetch('pending_frame_acks', [])
+        if pending:
+            cumulative = parent().fetch('cumulative_frame_ack', False)
+            messages = [] if cumulative else list(messages)
+            id_field = 'through_frame_id' if cumulative else 'frame_id'
+            for frame_id in pending:
+                ack = {'type': 'frame_ack', id_field: frame_id,
+                       'display_ms': round(display_ms, 1), 'client_frame_ms': round(client_frame_ms, 1)}
+                messages.append(json.dumps(ack, separators=(',', ':')))
+            messages = messages[-6:]
+            parent().store('pending_frame_acks', [])
+    if not messages:
+        return
+    stream = op('websocket1')
+    sent = 0
+    if stream and stream.par.active.eval():
+        for message in messages:
+            try:
+                result = stream.sendText(message)
+            except Exception:
+                break
+            if isinstance(result, int) and result <= 0:
+                break
+            sent += 1
+    parent().store('retry_frame_acks', messages[sent:])
+
 def onFrameStart(frame):
     global frame_count, frame_id_seq
     now = time.perf_counter()
@@ -831,22 +870,16 @@ def onFrameStart(frame):
 
     display_par = getattr(parent().par, 'Displaymode', None)
     input_preview = display_par is not None and display_par.eval() == 'input'
+    display_ms = None
     if input_preview or parent().fetch('display_pending', False):
-        parent().store('display_pending', False)
         display_started = time.perf_counter()
         receiver = op('script_receiver')
         if receiver and not (parent().fetch('rtc_video_active', False)
                              and display_par is not None and display_par.eval() == 'ai'):
             receiver.cook(force=True)
         display_ms = (time.perf_counter() - display_started) * 1000
-        acknowledgements = parent().fetch('pending_frame_acks', [])
-        parent().store('pending_frame_acks', [])
-        stream = op('websocket1')
-        if stream and stream.par.active.eval():
-            for frame_id in acknowledgements:
-                stream.sendText(json.dumps({'type': 'frame_ack', 'frame_id': frame_id,
-                                           'display_ms': round(display_ms, 1),
-                                           'client_frame_ms': round(client_frame_ms, 1)}))
+        parent().store('display_pending', False)
+    send_display_acks(display_ms, client_frame_ms)
 
     if parent().fetch('client_options_pending', False):
         parent().store('client_options_pending', False)
@@ -950,7 +983,9 @@ def onFrameStart(frame):
                     chunk = data[start:end]
                     # 7-byte chunk header: b"FRM:" (4B) + frame_id (1B) + chunk_idx (1B) + total_chunks (1B)
                     header = b'FRM:' + bytes([frame_id_seq % 256, chunk_idx, total_chunks])
-                    ws.sendBinary(header + chunk)
+                    result = ws.sendBinary(header + chunk)
+                    if isinstance(result, int) and result <= 0:
+                        return
                 
                 # A partial send has no result and must not consume a slot.
                 if tagged:

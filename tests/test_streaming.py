@@ -686,6 +686,18 @@ class CameraPacingChecks(unittest.TestCase):
         self.assertEqual(len(self.chunks), 4)
         self.assertTrue(self.chunks[3][7:].startswith(server.UPLOAD_ID_PREFIX))
 
+    def test_negative_chunk_result_does_not_reserve_a_camera_slot(self):
+        self.connect()
+        self.cam.numpyArray = lambda: np.random.default_rng(1).random((192, 256, 4), dtype=np.float32)
+        self.ws.sendBinary = Mock(side_effect=[4103, -1])
+        self.tick(10.0)
+        self.assertEqual(self.ws.sendBinary.call_count, 2)
+        self.assertFalse(self.state['upload_send_times'])
+        self.assertTrue(self.state['can_send'])
+        self.ws.sendBinary = self.chunks.append
+        self.tick(10.01)
+        self.assertEqual(list(self.state['upload_send_times']), [2])
+
     def test_failed_chunk_send_leaves_the_slot_available(self):
         self.connect()
         self.cam.numpyArray = lambda: np.random.default_rng(1).random((192, 256, 4), dtype=np.float32)

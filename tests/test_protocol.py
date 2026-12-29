@@ -1,6 +1,6 @@
 import unittest
 
-from bridge_protocol import FrameAssembler, OUTPUT_RESOLUTIONS, resolution, validate_controls
+from bridge_protocol import FrameAssembler, OUTPUT_RESOLUTIONS, acknowledge_frame, resolution, validate_controls
 
 
 def packet(frame, index, count, payload=b'x'):
@@ -8,6 +8,20 @@ def packet(frame, index, count, payload=b'x'):
 
 
 class ProtocolChecks(unittest.TestCase):
+    def test_cumulative_ack_releases_only_the_sent_prefix_across_wrap(self):
+        outstanding = {254: 1.0, 255: 2.0, 0: 3.0, 1: 4.0}
+        self.assertEqual(acknowledge_frame(outstanding, {'through_frame_id': 0}), 3.0)
+        self.assertEqual(outstanding, {1: 4.0})
+        for frame_id in (255, 0, True, 1.0, '1', [], None):
+            self.assertIsNone(acknowledge_frame(outstanding, {'through_frame_id': frame_id}))
+            self.assertEqual(outstanding, {1: 4.0})
+
+    def test_ambiguous_ack_is_ignored_and_legacy_ack_releases_only_one_slot(self):
+        outstanding = {1: 0.0, 2: 0.1, 3: 0.2}
+        self.assertIsNone(acknowledge_frame(outstanding, {'frame_id': 2, 'through_frame_id': 3}))
+        self.assertEqual(acknowledge_frame(outstanding, {'frame_id': 2}), 0.1)
+        self.assertEqual(outstanding, {1: 0.0, 3: 0.2})
+
     def test_controls_normalize_legacy_names_and_numeric_strings(self):
         self.assertEqual(validate_controls({'prompt': ' hello ', 'seed': '42', 'mode': 'v2v'}),
                          {'prompt_a': 'hello', 'seed': 42, 'mode': 'img2img'})

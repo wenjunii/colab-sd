@@ -626,7 +626,7 @@ For **SD-Turbo** or **SDXL-Turbo**, load the updated `.toe` or `.tox` and start 
 * The server keeps only the newest waiting camera frame during inference, FPS pacing or a full output buffer. A resolution reload clears queued camera input. If another Waypoint seed arrives while delivery is blocked, the newest waiting seed is used. Rapid control updates merge into the latest values while the model worker is busy.
 * All model operations share one worker to prevent concurrent mutation of the shared pipelines. JPEG processing and cached GPU telemetry run off the WebSocket event loop; telemetry sampling does not pause frame generation.
 * The server applies the configured FPS ceiling to every generation mode. Set `MAX_FPS` in the StreamDiffusion Colab notebook or `--max-fps` on a workstation. StreamDiffusion defaults to 60 FPS in both text-to-image and image-to-image. The range is 1–120 FPS. Inference and delivery can run slower than the ceiling.
-* Both modes negotiate a bounded output window (three frames by default). TouchDesigner acknowledges completed frames after its next display cook; generation waits when the window is full. This prevents sustained production from building an unbounded TCP video backlog. Older clients retain the previous streaming behavior.
+* Both modes negotiate a bounded output window (three frames by default). Generation waits when the window fills. After each display cook, TouchDesigner can acknowledge all completed WebSocket frames through the one it just displayed in a single message.
 * Control replies can interleave between binary chunks. A second `/ws/ping` WebSocket measures application RTT independently of video traffic and uses the same workstation authentication.
 
 ### 3. Dynamic Timestep Scheduling (`t_index_list`)
@@ -654,6 +654,12 @@ Output JPEG quality adapts without changing the selected dimensions. **Video Qua
 
 Every WebSocket packet remains at most 2048 payload bytes plus its three-byte header. WebSocket per-message deflate is disabled because the images are already JPEG-compressed. TouchDesigner displays the latest received frame once per timeline frame and caches its decoded pixels for repeated cooks. The WebSocket DAT tables retain only two message rows, while callbacks process all received packets. Snapshot metadata records the actual frame dimensions and delivery diagnostics. The server logs a `delivery:` summary every ten seconds with frame size, send time, display acknowledgement RTT, buffer wait, client cook time, and window occupancy. Send time measures handing bytes to the socket; it does not prove the client has received them.
 
+**Burst delivery and retries.** If six images arrive between two TouchDesigner timeline ticks, the updated component displays the newest complete image and sends one acknowledgement for the group. The server frees only the slots up to that image in send order, including when frame IDs wrap from 255 to 0. A partly received image keeps its slot. Video Delivery RTT uses the newest acknowledged image.
+
+If the WebSocket DAT reports a send failure, TouchDesigner retries the unsent acknowledgement on the next timeline tick without waiting for a new image or cooking the same image again. It discards pending retries on disconnect. An interrupted camera upload leaves its input slot available for the next capture.
+
+Use the updated `.toe` or `.tox` with the updated Colab notebook or workstation server. No new setting is required. When the server announces `cumulative_frame_ack`, the component sends `through_frame_id` in each `frame_ack` message. Older peers use `frame_id` for individual acknowledgements. This applies to WebSocket JPEG and WebP delivery across all four backends. WebRTC video is unchanged.
+
 If the WebSocket video buffer stays full for 10 seconds while the server is waiting to send and no display acknowledgement arrives, the server releases the old frame credits and allows one recovery frame. The server restores the configured buffer after TouchDesigner acknowledges that frame. If the acknowledgement is still missing, delivery holds at one pending frame and controls and pings stay available. The server log records the stall and recovery.
 
 ---
@@ -678,6 +684,18 @@ If the WebSocket video buffer stays full for 10 seconds while the server is wait
 ---
 
 ## Development checks
+
+### WebSocket display acknowledgements
+
+A local CPU simulation compared the TouchDesigner callbacks from `63d551b` with the updated callbacks. Each run passed 600 chunked 1024 × 768 images through the receiver, simulated the timeline ticks and checked that the server released the expected buffer slots.
+
+| Images arriving per tick | Format | Display updates in each run | Acknowledgements before → after |
+| ---: | --- | ---: | ---: |
+| 1 | JPEG | 600 | 600 → 600 |
+| 3 | JPEG | 200 | 600 → 200 |
+| 6 | WebP | 100 | 600 → 100 |
+
+The reduction applies to return messages when images arrive in bursts. The simulation used local callbacks and measured neither live GPU FPS nor network latency.
 
 ### Camera upload comparison
 

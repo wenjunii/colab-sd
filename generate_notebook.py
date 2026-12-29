@@ -51,7 +51,13 @@ Fast JPEG instead. Balanced JPEG remains the default; WebRTC uses VP8 independen
 Changing image quality does not reload models or rebuild TensorRT engines, and does
 not increase a model's generation rate.
 
-If the WebSocket video buffer stays full for 10 seconds without display
+For WebSocket video, use the updated `.toe` or `.tox` with this notebook. When
+several images arrive together, TouchDesigner displays the newest complete image
+and acknowledges the group in one message. If sending fails, the component
+retries on the next timeline tick. Older components acknowledge each image
+individually. No new setting is required.
+
+If the WebSocket video buffer stays full for 10 seconds without a display
 acknowledgement, the bridge allows one recovery frame. Acknowledging that frame
 restores the configured buffer. Check the server log for the recovery message.
 

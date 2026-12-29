@@ -42,6 +42,24 @@ def video_byte_budget(width, height, quality='balanced'):
     return min(scaled, limit) if limit is not None else scaled
 
 
+def acknowledge_frame(outstanding, message):
+    """Release a displayed frame, optionally including earlier WebSocket frames."""
+    cumulative = 'through_frame_id' in message
+    if cumulative and 'frame_id' in message:
+        return None
+    frame_id = message.get('through_frame_id' if cumulative else 'frame_id')
+    if type(frame_id) is not int or frame_id not in outstanding:
+        return None
+    if cumulative:
+        # WebSocket frames arrive in send order. IDs wrap from 255 to 0, so
+        # numeric comparisons would release the wrong slots across a wrap.
+        for earlier in list(outstanding):
+            if earlier == frame_id:
+                break
+            del outstanding[earlier]
+    return outstanding.pop(frame_id)
+
+
 def integer(value, name):
     if isinstance(value, bool):
         raise ValueError(f'{name} must be an integer')
